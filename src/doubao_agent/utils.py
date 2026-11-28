@@ -22,6 +22,12 @@ _READ = (
 )
 
 
+def senior_markers(name: str, description: str = "") -> list[str]:
+    """返回命中的 L3 关键词；用于区分“工具名就是高危”与“描述里只提了 sudo 参数”。"""
+    text = f"{name} {description}".lower()
+    return [k for k in _SENIOR if k in text]
+
+
 def infer_risk(name: str, description: str = "") -> Risk:
     """Infer reversibility from the tool name: no allowlist, only a risk hint."""
     text = f"{name} {description}".lower()

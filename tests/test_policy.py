@@ -255,3 +255,24 @@ def test_strategy_deny_blocks_even_read_tool():
 
 async def run2(policy, spec, call):
     return await policy.authorize(spec, call)
+
+
+def test_sudo_param_does_not_escalate_without_use():
+    """描述里带 `sudo` 参数只说明“支持提权”，不传 sudo=True 就不能当 L3 拒掉。"""
+    from doubao_agent.core.permissions import PermissionPolicy
+
+    spec = ToolSpec(
+        name="host.sandbox_file_operations",
+        description="Unified file operations. sudo: Use sudo privileges",
+        risk=Risk.SENIOR,
+    )
+    policy = PermissionPolicy("guarded", None, None)
+
+    async def decide(args):
+        return await policy.authorize(spec, ToolCall(name=spec.name, arguments=args))
+
+    assert asyncio.run(decide({"action": "read", "path": "/tmp/a"})) is not None
+    read = asyncio.run(decide({"action": "read", "path": "/tmp/a"}))
+    escalated = asyncio.run(decide({"action": "read", "sudo": True}))
+    assert read.allowed is True
+    assert escalated.allowed is False and "L3" in escalated.reason

@@ -5,6 +5,7 @@ from enum import Enum
 from fnmatch import fnmatchcase
 from typing import Any, Awaitable, Callable
 
+from ..utils import senior_markers
 from ..types import Risk, ToolCall, ToolSpec
 
 Approver = Callable[[ToolSpec, ToolCall, str], Awaitable[bool]]
@@ -107,6 +108,11 @@ class PermissionPolicy:
             return Decision(True, False, f"policy: {rule.reason}")
 
         risk = spec.risk
+        args = dict(call.arguments or {})
+        # 描述里的 `sudo` 参数名不等于本次调用提权：只有真的传了 sudo=True 才按 L3 处理。
+        if risk is Risk.SENIOR and senior_markers(spec.name, spec.description) == ["sudo"] \
+                and args.get("sudo") is not True:
+            risk = Risk.REVERSIBLE
 
         if self.mode is PermissionMode.AUTO:
             if risk is Risk.SENIOR:
