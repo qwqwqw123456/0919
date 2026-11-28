@@ -304,6 +304,17 @@ def _tree_command(args: argparse.Namespace, cfg: Config) -> int:
         for edge in state["auto_edges"]:
             print(f"  #{edge['from']} → #{edge['to']}  ×{edge['count']}  {'/'.join(edge['sessions'])}")
         return 0
+    if cmd == "autolinks":
+        st = ledger.state(edge_min_count=max(1, args.min_count),
+                          edge_min_sessions=max(1, args.min_sessions))
+        base = len(ledger.state()["auto_edges"])
+        print(f"门槛 共现≥{args.min_count} 次 / 跨≥{args.min_sessions} 会话："
+              f"自动边 {len(st['auto_edges'])} 条（默认门槛下 {base} 条）")
+        for e in st["auto_edges"][: args.limit]:
+            print(f"  #{e['from']} → #{e['to']}  ×{e['count']}  {e['sessions'] and '/'.join(e['sessions'])}")
+        if len(st["auto_edges"]) > args.limit:
+            print(f"  …还有 {len(st['auto_edges']) - args.limit} 条")
+        return 0
     if cmd == "diff":
         d = ledger.diff()
         if not d.get("ok"):
@@ -1622,6 +1633,10 @@ def main(argv: list[str] | None = None) -> int:
     t_ingest.add_argument("--limit", type=int, default=30, help="--scan 时最多扫多少条（默认 30）")
     t_ingest.add_argument("--rebuild", action="store_true", help="清空证据后全量重算（模板/分类都按当前口径）")
     tree_sub.add_parser("edges", help="列出由共现自动生成的边")
+    t_auto = tree_sub.add_parser("autolinks", help="按指定门槛试算自动边（只读，不改图谱）")
+    t_auto.add_argument("--min-count", type=int, default=2, help="同一对类别至少共现几次（默认 2）")
+    t_auto.add_argument("--min-sessions", type=int, default=2, help="至少跨几个会话（默认 2）")
+    t_auto.add_argument("--limit", type=int, default=20, help="最多列多少条")
     tree_sub.add_parser("diff", help="对比最近两份快照：新边/等级变化/证据增量")
     tree_sub.add_parser("tools", help="工具模板台账：模板→类别命中与达标工具边")
     t_pulse = tree_sub.add_parser("pulse", help="任务文本 → 推演路径（T0→T4）")

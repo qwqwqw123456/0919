@@ -514,7 +514,10 @@ class TreeLedger:
         return rows
 
     # ---------- 聚合 ----------
-    def state(self) -> dict[str, Any]:
+    def state(self, edge_min_count: int = EDGE_MIN_COUNT,
+              edge_min_sessions: int = EDGE_MIN_SESSIONS,
+              tool_min_count: int = TOOL_MIN_COUNT,
+              tool_min_sessions: int = TOOL_MIN_SESSIONS) -> dict[str, Any]:
         rows = self.evidence()
         per: dict[int, dict[str, Any]] = {
             no: {"level": c.base_level, "base_level": c.base_level, "ok": 0, "fail": 0,
@@ -537,9 +540,11 @@ class TreeLedger:
                 key = (0, t)
                 gs = global_tools.setdefault(t, {"tool": t, "calls": 0, "ok": 0, "fail": 0,
                                                  "ms": [], "last_ts": 0.0, "error": "",
-                                                 "tpl": "", "cats": []})
+                                                 "tpl": "", "cats": [], "denied": 0})
                 gs["calls"] += 1
                 gs["ok" if st.get("ok") else "fail"] += 1
+                if st.get("denied"):
+                    gs["denied"] += 1
                 if st.get("ms"):
                     gs["ms"].append(int(st["ms"]))
                 gs["last_ts"] = max(gs["last_ts"], float(row.get("ts") or 0))
@@ -637,7 +642,7 @@ class TreeLedger:
         for k, v in sorted(pairs.items(), key=lambda kv: -kv[1]["count"]):
             if k in curated:
                 continue
-            if v["count"] < EDGE_MIN_COUNT or len(v["sessions"]) < EDGE_MIN_SESSIONS:
+            if v["count"] < edge_min_count or len(v["sessions"]) < edge_min_sessions:
                 continue
             names = [self._cats.get(v["from"]), self._cats.get(v["to"])]
             label = "、".join(f"#{c.no}{c.short}" for c in names if c)
@@ -656,7 +661,7 @@ class TreeLedger:
              "reason": f"模板 {v['tool']} 在 {v['count']} 次 A 级任务中服务 #{v['cat']}",
              "passed": True}
             for v in tools.values()
-            if v["count"] >= TOOL_MIN_COUNT and len(v["sessions"]) >= TOOL_MIN_SESSIONS
+            if v["count"] >= tool_min_count and len(v["sessions"]) >= tool_min_sessions
         ]
 
         cats_out = {}
@@ -760,6 +765,7 @@ class TreeLedger:
             "tpl": tpl,
             "blocked": bool(blocked),
             "blocked_by": blocked,
+            "blocked_calls": int(tr.get("denied") or 0),
         }
         if with_cats:
             out["cats"] = list(tr.get("cats") or [])

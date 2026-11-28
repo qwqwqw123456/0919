@@ -207,6 +207,7 @@ svg path.flowline{stroke:#5eead4;stroke-opacity:.95;stroke-width:3;fill:none;str
 .trow2:first-of-type{border-top:0}
 .trow2 .nm2{color:#dbe6f3;font-family:ui-monospace,monospace;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .trow2 .rate{text-align:right;font-weight:600}
+.trow2 .rate.blk{color:#f5c451}
 .trow2 .sub2{grid-column:1/3;font-size:10.5px;color:#7d90a8;line-height:1.6}
 .trow2 .ok{color:#3ddc97}.trow2 .bad{color:#ff8080}
 .trow2 .blk{color:#ff8080;text-decoration:line-through}
@@ -332,29 +333,36 @@ var P0=curPtr();
 D=meta.D;
 SHORT=meta.SHORT;
 const COLW=250,NODEW=210,NODEH=62,GAP=16,TOP=56;
-const CANVAS_H=Math.max(560,Math.max(...D.tiers.map(t=>t.ids.length))*(NODEH+GAP));
+const NARROW=window.innerWidth<760;
+const tipEl=document.querySelector('.scroll-tip');if(tipEl)tipEl.textContent=NARROW?'↕ 纵向滑动查看全部 29 类':'↔ 左右滑动查看全部 5 层';
+const NW=NARROW?Math.min(380,window.innerWidth-24):NODEW;
+const RGAP=NARROW?10:GAP;
+const TOTAL_N=D.tiers.reduce((a,t)=>a+t.ids.length,0);
+const CANVAS_H=NARROW?TOTAL_N*(NODEH+RGAP):Math.max(560,Math.max(...D.tiers.map(t=>t.ids.length))*(NODEH+GAP));
 const COLORS=D.tiers.map(t=>t.c);
 const colOf={};D.tiers.forEach((t,i)=>t.ids.forEach(id=>colOf[id]=i));
 const tree=document.getElementById('tree');
-const nMax=Math.max(...D.tiers.map(t=>t.ids.length));
-tree.style.width=(D.tiers.length*COLW+20)+'px';
+tree.style.width=(NARROW?(window.innerWidth-2):(D.tiers.length*COLW+20))+'px';
 tree.style.height=(CANVAS_H+TOP)+'px';
 // 图例
 document.getElementById('legend').innerHTML=D.tiers.map((t,i)=>'<span><i style="background:'+t.c+'"></i>'+t.t+'（'+t.ids.length+' 类）</span>').join('');
-// 层标题
-D.tiers.forEach((t,i)=>{
+// 层标题：窄屏不占列，改在节点上标 T0/T1…
+if(!NARROW) D.tiers.forEach((t,i)=>{
   const h=document.createElement('div');h.className='tier-head';
   h.style.left=(i*COLW+10)+'px';h.style.width=(COLW-20)+'px';
   h.innerHTML=t.t+'<small>'+t.d+'</small>';h.style.color=t.c;tree.appendChild(h);
 });
-// 布局坐标
+// 布局坐标：窄屏单列纵排，宽屏五列
 const pos={};
-D.tiers.forEach((t,i)=>{
-  const ids=t.ids,n=ids.length;
-  const blockH=n*NODEH+(n-1)*GAP;
-  const startY=TOP+8;
-  ids.forEach((id,j)=>{pos[id]={x:i*COLW+20,y:startY+j*(NODEH+GAP),col:i}});
-});
+if(NARROW){
+  let j=0;
+  D.tiers.forEach(t=>t.ids.forEach(id=>{pos[id]={x:12,y:TOP+8+j*(NODEH+RGAP),col:0};j++;}));
+}else{
+  D.tiers.forEach((t,i)=>{
+    const ids=t.ids;
+    ids.forEach((id,j)=>{pos[id]={x:i*COLW+20,y:TOP+8+j*(NODEH+GAP),col:i}});
+  });
+}
 // 连线
 let paths='';
 const AUTOLIST=((meta&&meta.auto_edges)||[]);
@@ -364,6 +372,12 @@ const autoKey=p=>AUTO.some(([a,b])=>a===p[0]&&b===p[1]||a===p[1]&&b===p[0]);
 function escXml(t){return String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function edgePath(a,b,color,dashed,title){
   if(!pos[a]||!pos[b])return '';
+  if(NARROW){
+    let p1=pos[a],p2=pos[b]; if(p1.y>p2.y){const tmp=p1;p1=p2;p2=tmp;}
+    const cx=8,y1=p1.y+NODEH,y2=p2.y;
+    const tip=title?'<title>'+escXml(title)+'</title>':'';
+    return '<path d="M'+cx+','+y1+' L'+cx+','+y2+'" fill="none" stroke="'+color+'" stroke-opacity="'+(dashed?'0.85':'0.35')+'" stroke-width="'+(dashed?'2':'1.6')+'"'+(dashed?' stroke-dasharray="5 4"':'')+' data-a="'+a+'" data-b="'+b+'"'+(dashed?' data-auto="1"':'')+'>'+tip+'</path>';
+  }
   const x1=pos[a].x+NODEW,y1=pos[a].y+NODEH/2;
   const x2=pos[b].x,y2=pos[b].y+NODEH/2;
   const dx=(x2-x1)*0.55;
@@ -386,11 +400,12 @@ D.tiers.forEach((t,i)=>t.ids.forEach(id=>{
   const c=D.cats[String(id)],p=pos[id];
   if(!c){console.warn('missing cat',id);return}
   const el=document.createElement('div');el.className='node';el.style.left=p.x+'px';el.style.top=p.y+'px';
+  if(NARROW) el.style.width=NW+'px';
   el.style.setProperty('--tc',t.c);el.dataset.id=id;
   const fal=evOf(id).fails||0;
   if(fal) el.classList.add('failnode');
-  el.innerHTML='<div class="nm">'+SHORT[id]+'</div><div class="meta">'+c.n+' 条 · '+c.subs.length+' 子类</div><div class="no">#'+id+'</div><div class="ev '+(evOf(id).lv==='A'?'evA':evOf(id).lv==='P'?'evP':evOf(id).lv==='C'?'evC':'evB')+'" title="证据等级：'+({A:'A 已验（本机可复现）',P:'P 部分验（仅覆盖部分子项）',B:'B 待验（用前先自验）',C:'C 边界（禁用作结论）'})[evOf(id).lv]+'">'+evOf(id).lv+'</div>'
-    +(fal?'<span class="fbad" title="失败/被拦 '+fal+' 次，点开看卡在哪一步">✕'+fal+'</span>':'');
+  el.innerHTML='<div class="nm">'+SHORT[id]+'</div><div class="meta">T'+colOf[id]+' · '+c.n+' 条 · '+c.subs.length+' 子类</div><div class="no">#'+id+'</div><div class="ev '+(evOf(id).lv==='A'?'evA':evOf(id).lv==='P'?'evP':evOf(id).lv==='C'?'evC':'evB')+'" title="证据等级：'+({A:'A 已验（本机可复现）',P:'P 部分验（仅覆盖部分子项）',B:'B 待验（用前先自验）',C:'C 边界（禁用作结论）'})[evOf(id).lv]+'">'+evOf(id).lv+'</div>'
+    +(fal?'<span class="fbad" title="失败任务 '+fal+' 条，点开看卡在哪一步">✕'+fal+'</span>':'');
   el.addEventListener('click',()=>select(id));
   tree.appendChild(el);
 }));
@@ -404,7 +419,12 @@ function clearFlow(stopLoop){
   var b=document.getElementById('flowbar'); if(b)b.style.display='none';
 }
 function flowPath(a,b){
-  const x1=pos[a].x+NODEW-2,y1=pos[a].y+NODEH/2,x2=pos[b].x+2,y2=pos[b].y+NODEH/2,dx=(x2-x1)*0.55;
+  let p1=pos[a],p2=pos[b];
+  if(NARROW){
+    if(p1.y>p2.y){const t=p1;p1=p2;p2=t;}
+    return '<path class="flowline" d="M8,'+(p1.y+NODEH)+' L8,'+p2.y+'"/>';
+  }
+  const x1=p1.x+NODEW-2,y1=p1.y+NODEH/2,x2=p2.x+2,y2=p2.y+NODEH/2,dx=(x2-x1)*0.55;
   return '<path class="flowline" d="M'+x1+','+y1+' C'+(x1+dx)+','+y1+' '+(x2-dx)+','+y2+' '+x2+','+y2+'"/>';
 }
 function runFlow(res){
@@ -608,12 +628,12 @@ function toolsHTML(id){
   var head='<div class="tbox"><h4>工具台账 · 本类 <small>'+list.length+' 个工具（成功/失败/均值/超时）</small></h4>';
   if(!list.length)return head+'<div class="hostline">还没有在这类任务里跑过工具；等级 B 时用前先自验。</div><div class="hostline">'+hostLine()+'</div></div>';
   return head+list.map(function(t){
-    var blocked=t.blocked;
+    var blocked=t.blocked, bc=t.blocked_calls||0, allblk=bc>0&&bc>=t.calls;
     return '<div class="trow2" title="最近一次 '+(t.last_ts?new Date(t.last_ts*1000).toLocaleString('zh-CN'):'-')+(t.error?' · 错误：'+esc(t.error):'')+'">'
       +'<span class="nm2'+(blocked?' blk':'')+'">'+esc(t.tool)+'</span>'
-      +'<span class="rate '+(t.rate>=80?'ok':t.rate>=40?'':'bad')+'">'+t.rate+'%</span>'
+      +'<span class="rate '+(allblk?'blk':(t.rate>=80?'ok':t.rate>=40?'':'bad'))+'">'+(allblk?'拦'+bc:t.rate+'%')+'</span>'
       +'<span class="sub2">'+t.calls+' 次（成 '+t.ok+' / 败 '+t.fail+'）· 均值 '+t.avg_ms+'ms · P95 '+t.p95_ms+'ms · 超时 '+t.timeout_s+'s'
-      +(blocked?' <span class="tbadge">策略禁 '+esc(t.blocked_by)+'</span>':'')+'</span>'
+      +(allblk?' <span class="tbadge">全部被策略拦下，不计失败</span>':(blocked?' <span class="tbadge">策略禁 '+esc(t.blocked_by)+'</span>':''))+'</span>'
       +'</div>';
   }).join('')+'<div class="hostline">'+hostLine()+'</div></div>';
 }
@@ -628,7 +648,7 @@ function failHTML(id){
       +(st.err?' <em>'+esc(String(st.err).slice(0,80))+'</em>':'')
       +(i===tr.first_fail?'<span class="at">← 卡在这</span>':'')+'</div>';
   }).join(''):'<div class="fstep">失败工具：'+esc((tr.tools_fail||[]).join('、')||'无执行证据')+'</div>';
-  return '<div class="fbox"><h4>失败轨迹 · '+esc(tr.at)+' · '+esc(tr.session)+' · 等级 '+esc(tr.level)+'</h4>'
+  return '<div class="fbox"><h4>失败轨迹 · 共 '+((evOf(id).fails)||1)+' 条 · 最近 '+esc(tr.at)+' · '+esc(tr.session)+' · 等级 '+esc(tr.level)+'</h4>'
     +'<div class="fstep"><em>'+esc(tr.note||'')+'</em></div>'+body+'</div>';
 }
 function select(id,noscroll){

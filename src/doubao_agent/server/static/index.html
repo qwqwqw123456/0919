@@ -1051,10 +1051,32 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
   const stratSave = $('treeStratSave');
+  const stratText = $('treeStratText');
+  const stratPreview = async () => {
+    if (!stratText) return null;
+    try {
+      const r = await post('/api/tree/strategy', {text: stratText.value, preview: true});
+      renderTreeStrategy(r);
+      const meta = $('treeStratMeta');
+      if (meta) meta.textContent = `预览：将拦 ${(r.deny || []).length} · 将优先 ${(r.prefer || []).length}（未保存）`;
+      return r;
+    } catch (e) { return null; }
+  };
+  let stratTimer = null;
+  if (stratText) stratText.addEventListener('input', () => {
+    clearTimeout(stratTimer);
+    stratTimer = setTimeout(stratPreview, 400);
+  });
   if (stratSave) stratSave.addEventListener('click', async () => {
     stratSave.disabled = true;
     try {
-      const r = await post('/api/tree/strategy', {text: $('treeStratText').value});
+      const pv = await stratPreview();
+      if (pv && (pv.deny || []).length) {
+        const names = pv.deny.map(x => x.pattern);
+        const list = names.slice(0, 10).join('、') + (names.length > 10 ? ` 等 ${names.length} 个` : '');
+        if (!confirm(`将拦截 ${names.length} 个工具：\n${list}\n\n确认保存并生效？`)) { stratSave.disabled = false; return; }
+      }
+      const r = await post('/api/tree/strategy', {text: stratText.value});
       renderTreeStrategy(r);
       toast(`策略已生效：禁 ${(r.deny || []).length} · 优先 ${(r.prefer || []).length}`);
       loadTreeFrame();

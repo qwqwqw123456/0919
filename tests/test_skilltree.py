@@ -220,8 +220,18 @@ def test_state_marks_tool_blocked_by_strategy(tmp_path) -> None:
     ledger.save_strategy("禁止 sqlmap")
     ok = {"event": "tool_call", "tool": "toolbox.run", "ok": True, "elapsed_ms": 5,
           "arguments": {"name": "sqlmap", "args": ["-u", "http://x"]}}
-    ledger.ingest("s7", "对站点做 Web 渗透与 sql 注入验证", [ok], status="completed")
+    no = {"event": "permission", "tool": "toolbox.run", "allowed": False,
+          "reason": "策略禁止（sqlmap）"}
+    ledger.ingest("s7", "对站点做 Web 渗透与 sql 注入验证", [ok, no], status="completed")
     cat = ledger.state()["cats"]["2"]
     hit = [t for t in cat["tools_detail"] if t["tool"] == "toolbox.run"]
     assert hit and hit[0]["blocked"] is True
     assert "sqlmap" in hit[0]["blocked_by"]
+    assert hit[0]["blocked_calls"] == 1
+
+def test_state_edge_thresholds_parameterized(tmp_path) -> None:
+    ledger = _ledger(tmp_path)
+    base = len(ledger.state()["auto_edges"])
+    loose = ledger.state(edge_min_count=1, edge_min_sessions=1)
+    assert len(loose["auto_edges"]) >= base
+    assert all(e["count"] >= 1 for e in loose["auto_edges"])

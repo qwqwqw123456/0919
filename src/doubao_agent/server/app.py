@@ -470,6 +470,16 @@ def create_app(config: Config) -> FastAPI:
         return {"ok": True, "tools": state["tool_totals"], "host": state["host"],
                 "strategy": state["strategy"]}
 
+    @app.get("/api/tree/auto")
+    async def tree_auto(min_count: int = 2, min_sessions: int = 2) -> dict[str, Any]:
+        """按给定门槛试算自动边，不改图谱；用于判断降门槛后会多出多少连线。"""
+        st = _tree().state(edge_min_count=max(1, min(min_count, 20)),
+                           edge_min_sessions=max(1, min(min_sessions, 20)))
+        return {"ok": True, "min_count": min_count, "min_sessions": min_sessions,
+                "auto": st["auto_edges"], "tool_edges": st["tool_edges"],
+                "counts": {"auto": len(st["auto_edges"]), "tool": len(st["tool_edges"]),
+                           "curated": len(st["edges"])}}
+
     @app.get("/api/tree/fails")
     async def tree_fails(no: int = 0) -> dict[str, Any]:
         data = _tree().fails()
@@ -483,7 +493,12 @@ def create_app(config: Config) -> FastAPI:
 
     @app.post("/api/tree/strategy")
     async def tree_strategy_set(payload: dict[str, Any]) -> dict[str, Any]:
+        from ..core.skilltree import parse_strategy
+
         text = str((payload or {}).get("text") or "")
+        if (payload or {}).get("preview"):
+            # 只预览，不落盘、不动权限层
+            return {"ok": True, "preview": True, **parse_strategy(text)}
         strat = await asyncio.to_thread(_tree().save_strategy, text)
         # 立刻灌进权限层，下一次工具调用就按新策略拦
         try:

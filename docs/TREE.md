@@ -76,6 +76,10 @@
 - **失败轨迹**：`GET /api/tree/fails`、`tree fails`。真失败才计入（运行失败/B/C 级或工具报错），单纯被 L3 权限拦下另记 `denied`，不涂红。`fail_last.first_fail` 指向第一次报错的步骤，页面标“← 卡在这”。
 - **自然语言策略**：`GET/POST /api/tree/strategy`、`tree strategy [--text|--clear]`；落 `tree/strategy.json`。解析成 deny/prefer 标记（破坏性 payload / 暴力破解 / 无文件 / 反弹 shell 会展开成具体工具名），deny 直接灌进 `PermissionPolicy.deny`：命中工具名或参数即拒，不进审批；图谱工具台账同步标“策略禁”。没映射到具体工具的原文保留为标记，页面如实显示。
 
+- **窄屏单列**：页面宽度 <760px 时，29 类按 T0→T4 纵向单列排布，连线改为左侧竖轨，不再横向五列挤压；节点 meta 常驻 `T0/T1…` 标。
+- **自动边试算**：`GET /api/tree/auto?min_count=&min_sessions=`、`tree autolinks --min-count --min-sessions`。只读试算，不改图谱；默认门槛仍是 2 次/2 会话。实测降到 1 次/1 会话也只有 #4→#5 一条（证据里同一任务几乎只命中一类），所以自动边为 0 不是门槛卡住。
+- **策略预览**：`POST /api/tree/strategy {text, preview:true}` 只解析不落盘；页面输入 400ms 防抖预览，保存前弹确认列出将拦工具，取消则服务端策略不变。
+- **工具 0% 口径**：`blocked_calls` 记录被策略拦下的次数；全被拦时显示“拦N”而不是 0%，并注明“不计失败”。
 ## 发布通道（已接通）
 
 - 指针仓库：`qwqwqw123456/sec-tree-go` 的 `pointer.json`（页面里 `PTR` 三源：jsDelivr ×2 + gh-proxy 直读 raw，按 `t` 取最新）。
