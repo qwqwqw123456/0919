@@ -600,7 +600,10 @@ class TreeLedger:
                 if LEVELS[level] > LEVELS[slot["level"]]:
                     slot["level"] = level
                     slot["upgraded"] = True
-                if level in ("B", "C") and LEVELS[slot["level"]] >= LEVELS["P"]:
+                # 只有“真的尝试过工具”的 B/C 才算回归：全是权限拒绝或压根没跑工具，
+                # 属于环境/口径噪声，不该把已升级的类误标成能力下降。
+                real_fail = any((not s.get("ok")) and (not s.get("denied")) for s in steps)
+                if level in ("B", "C") and real_fail and LEVELS[slot["level"]] >= LEVELS["P"]:
                     slot["regressed"] = True
             strong = [int(c.get("no")) for c in cats if float(c.get("score") or 0) >= EDGE_MIN_SCORE]
             for i in range(len(strong)):

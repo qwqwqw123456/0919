@@ -235,3 +235,11 @@ def test_state_edge_thresholds_parameterized(tmp_path) -> None:
     loose = ledger.state(edge_min_count=1, edge_min_sessions=1)
     assert len(loose["auto_edges"]) >= base
     assert all(e["count"] >= 1 for e in loose["auto_edges"])
+
+
+def test_denied_or_no_tool_evidence_is_not_regression(tmp_path) -> None:
+    ledger = _ledger(tmp_path)
+    ledger.ingest("s5", "用 sqlmap 打这个站点", [DENIED], status="completed")
+    ledger.ingest("s6", "用 sqlmap 打这个站点", [FINISH], status="completed")
+    state = ledger.state()
+    assert state["cats"]["2"]["regressed"] is False
