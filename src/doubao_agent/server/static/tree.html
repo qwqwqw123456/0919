@@ -633,7 +633,7 @@ function toolsHTML(id){
       +'<span class="nm2'+(blocked?' blk':'')+'">'+esc(t.tool)+'</span>'
       +'<span class="rate '+(allblk?'blk':(t.rate>=80?'ok':t.rate>=40?'':'bad'))+'">'+(allblk?'拦'+bc:t.rate+'%')+'</span>'
       +'<span class="sub2">'+t.calls+' 次（成 '+t.ok+' / 败 '+t.fail+'）· 均值 '+t.avg_ms+'ms · P95 '+t.p95_ms+'ms · 超时 '+t.timeout_s+'s'
-      +(allblk?' <span class="tbadge">全部被策略拦下，不计失败</span>':(blocked?' <span class="tbadge">策略禁 '+esc(t.blocked_by)+'</span>':''))+'</span>'
+      +(allblk?' <span class="tbadge">全部被权限拦下，不计失败</span>':(blocked?' <span class="tbadge">策略禁 '+esc(t.blocked_by)+'</span>':''))+'</span>'
       +'</div>';
   }).join('')+'<div class="hostline">'+hostLine()+'</div></div>';
 }
