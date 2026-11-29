@@ -93,3 +93,22 @@ def test_tick_passes_budget_meter(tmp_path, capsys) -> None:
     assert meter.max_tokens == 200_000
     out = capsys.readouterr().out
     assert "闸：单轮上限 40 次 / 200000 token" in out
+
+
+def test_budget_stop_does_not_block_goal(tmp_path) -> None:
+    from doubao_agent.core.autonomy import GoalStore
+
+    store = GoalStore(tmp_path / "a.db")
+    try:
+        goal = store.add("演示目标", priority=3)
+        step = store.add_step(goal["id"], "第一步")
+        # 连续两次触顶也不该被当成无进展卡死
+        for _ in range(3):
+            updated = store.record(goal["id"], "budget_stop", summary="调用预算已用尽", step_id=step["id"])
+        assert updated["status"] == "active"
+        assert updated["stall_count"] == 0
+        # 步骤没有被判失败，仍可继续推进
+        row = store.steps(goal["id"])[0]
+        assert row["status"] in ("pending", "running")
+    finally:
+        store.close()

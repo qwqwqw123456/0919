@@ -74,7 +74,7 @@ CREATE INDEX IF NOT EXISTS idx_autonomy_goal ON autonomy_runs(goal_id, ts);
 """
 
 STATUSES = ("active", "blocked", "done", "dropped", "paused")
-VERDICTS = ("advanced", "no_progress", "failed", "done")
+VERDICTS = ("advanced", "no_progress", "failed", "done", "budget_stop")
 STALL_LIMIT = 2
 
 
@@ -268,7 +268,10 @@ class GoalStore:
         stall = int(goal["stall_count"])
         status = goal["status"]
 
-        if verdict in ("advanced", "done"):
+        if verdict == "budget_stop":
+            # 预算到顶属正常收敛：不计无进展、不结步骤、不把目标卡死
+            pass
+        elif verdict in ("advanced", "done"):
             progress = min(95 if verdict == "advanced" else 100, progress + 10)
             stall = 0
             if step_id is not None:

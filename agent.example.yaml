@@ -43,7 +43,7 @@ max_tokens: 1000000  # 单次运行 token 预算，0=不限；防跑飞
 
 # 自主推进（autonomy tick --execute）无人值守跑，单独按次封顶，防一次烧穿额度
 autonomy_max_calls: 40
-autonomy_max_tokens: 200000
+autonomy_max_tokens: 400000
 repair_rounds: 1    # 规划步骤失败时让模型修正参数的轮数（0=不重试）
 provider_retries: 1     # 端点异常重试次数；400/401/403/404 不重试，直接进降级判断
 provider_retry_delay: 0.2  # 重试退避基数（秒），第 n 次重试按 n 倍放大

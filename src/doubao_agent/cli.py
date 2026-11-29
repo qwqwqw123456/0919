@@ -1188,9 +1188,12 @@ async def _autonomy_command(runtime: Runtime, args: argparse.Namespace) -> int:
             print(f"闸：单轮上限 {cap}")
             result = await runtime.start_run(task["task"], on_event=_print_event, usage=meter)
             ok = result.get("status") == "completed"
-            if not ok and meter.exceeded():
-                print(f"⚠ 已触上限并停下：{meter.exceeded()}")
-            verdict = "advanced" if ok else "no_progress"
+            hit_cap = None if ok else meter.exceeded()
+            if hit_cap:
+                print(f"⚠ 已触上限并停下（正常收敛，不计无进展）：{hit_cap}")
+                verdict = "budget_stop"
+            else:
+                verdict = "advanced" if ok else "no_progress"
             updated = store.record(
                 goal["id"],
                 verdict,
@@ -1202,7 +1205,7 @@ async def _autonomy_command(runtime: Runtime, args: argparse.Namespace) -> int:
                 f"\n[自主推进] {verdict}｜会话 {result.get('session_id')}｜状态 {result.get('status')}｜"
                 f"目标现在 {updated['status']}，进度 {updated['progress']}%"
             )
-            return 0 if ok else 1
+            return 0 if ok or verdict == "budget_stop" else 1
 
         if args.action == "record":
             if not args.args:
@@ -1211,7 +1214,13 @@ async def _autonomy_command(runtime: Runtime, args: argparse.Namespace) -> int:
             goal_id = _need_int(args, "autonomy record <目标ID>")
             if goal_id is None:
                 return 2
-            updated = store.record(goal_id, args.verdict, summary=args.summary, session_id=args.session or "")
+            updated = store.record(
+                goal_id,
+                args.verdict,
+                summary=args.summary,
+                session_id=args.session or "",
+                step_id=getattr(args, "step", None),
+            )
             print(f"目标 #{goal_id} 已回写：{updated['status']}，进度 {updated['progress']}%，停滞 {updated['stall_count']}")
             if updated["status"] == "blocked":
                 print("已卡住：连续无进展，等你恢复或重新拆解，不再自动硬跑")
@@ -2022,7 +2031,8 @@ def main(argv: list[str] | None = None) -> int:
     autonomy_parser.add_argument("--source", default="user", help="来源：user / system")
     autonomy_parser.add_argument("--status", default="active", help="list/gaps 的状态过滤，all 为全部")
     autonomy_parser.add_argument("--acceptance", default="", help="step：可判真假的验收标准")
-    autonomy_parser.add_argument("--verdict", choices=["advanced", "no_progress", "failed", "done"], default="advanced")
+    autonomy_parser.add_argument("--verdict", choices=["advanced", "no_progress", "failed", "done", "budget_stop"], default="advanced")
+    autonomy_parser.add_argument("--step", type=int, default=None, help="record：结掉哪个步骤（步骤 ID）")
     autonomy_parser.add_argument("--summary", default="", help="record：本轮结果摘要")
     autonomy_parser.add_argument("--session", default="", help="record：关联会话 ID")
     autonomy_parser.add_argument("--execute", action="store_true", help="tick：真跑任务（默认只出任务不执行）")
