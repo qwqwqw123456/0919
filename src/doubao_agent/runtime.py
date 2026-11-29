@@ -27,6 +27,7 @@ from .core.session import SessionStore
 from .core.skilltree import TreeLedger
 from .core.telemetry import Telemetry
 from .core.trust import TrustStore
+from .core.scope import ScopeStore, default_loopback_scope
 from .core.usage import UsageMeter
 from .core.working import WorkingMemory
 from .providers import ModelProvider, build_provider
@@ -81,6 +82,7 @@ class Runtime:
     telemetry: Telemetry
     evolution: EvolutionStore | None = None
     trust: TrustStore | None = None
+    scopes: Any = None  # 授权范围台账（ScopeStore）
     pending: Any = None  # 挂起任务 + 一次性授权（对话即控制台）
     voice: Any = None
     tree: TreeLedger | None = None
@@ -214,6 +216,11 @@ class Runtime:
         from .core.suspend import PendingTaskStore
 
         pending_tasks = PendingTaskStore(config.db_path)
+        # 授权范围：人只在开工时签一次；这里启动时若没有生效范围，补一张 loopback，
+        # 保证本机靶场/技能树实证照样全自动，出公网仍要显式签发 authorized。
+        scopes = ScopeStore(config.db_path)
+        if getattr(config, "scope_autostart", True) and scopes.active() is None:
+            scopes.issue(**default_loopback_scope(ttl_hours=getattr(config, "scope_ttl_hours", 8.0)))
         policy = PermissionPolicy(
             config.permission_mode,
             approver,
@@ -221,6 +228,8 @@ class Runtime:
             trust=trust,
             permits=pending_tasks,
             paid_tools=config.paid_tools,
+            scope=scopes,
+            scope_enforce=getattr(config, "scope_enforce", True),
         )
         sessions = SessionStore(config.db_path)
         memory = MemoryStore(config.db_path)
@@ -304,6 +313,7 @@ class Runtime:
             telemetry=telemetry,
             evolution=evolution,
             trust=trust,
+            scopes=scopes,
             pending=pending_tasks,
         )
         if voice_src is not None:
@@ -349,6 +359,8 @@ class Runtime:
         self.telemetry.close()
         if self.trust is not None:
             self.trust.close()
+        if self.scopes is not None:
+            self.scopes.close()
         if self.pending is not None:
             self.pending.close()
 

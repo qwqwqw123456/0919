@@ -110,6 +110,9 @@ class Config:
     trust_threshold: float = 0.85      # 自动放行所需信任分（0~1）
     trust_min_samples: int = 8         # 至少积累多少次结果才启用信任放行
     paid_tools: list[str] = field(default_factory=list)  # 显式付费工具名（与关键词判定取并集）
+    scope_enforce: bool = True         # 授权范围闸：主动工具必须落在生效 scope 的授权目标内
+    scope_autostart: bool = True       # 启动时没有生效 scope 就自动签一张 loopback（只放本机/私网）
+    scope_ttl_hours: float = 8.0       # 自动签发与 CLI 默认有效期（小时）
     guard_warn_tokens: int = 500_000  # 单次运行 token 超此值只告警不拦
     calibration_sample_rate: float = 0.1  # 分流标定采样率：按此比例落任务原文供离线回放
     skills_dir: Path = field(

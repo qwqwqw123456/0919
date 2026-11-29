@@ -9,6 +9,7 @@ from typing import Any, Awaitable, Callable
 
 from ..utils import senior_markers
 from ..types import Risk, ToolCall, ToolSpec
+from .scope import ACTIVE_TAGS, TIER_OPEN, extract_targets, is_active_tool, looks_offensive
 from .trust import scope_of
 
 Approver = Callable[[ToolSpec, ToolCall, str], Awaitable[bool]]
@@ -124,6 +125,8 @@ class PermissionPolicy:
         trust: Any = None,
         permits: Any = None,
         paid_tools: list[str] | None = None,
+        scope: Any = None,
+        scope_enforce: bool = True,
     ) -> None:
         try:
             self.mode = PermissionMode(mode)
@@ -135,6 +138,9 @@ class PermissionPolicy:
         self.permits = permits
         # 显式付费工具名单（配置里可加），与关键词判定取并集
         self.paid_tools = tuple(str(name) for name in (paid_tools or []))
+        # 授权范围：传了 store 才启用；范围内执行期全自动，越界只拒这一步
+        self.scope = scope
+        self.scope_enforce = bool(scope_enforce)
         self.rules = [
             rule if isinstance(rule, PolicyRule) else PolicyRule.from_dict(rule)
             for rule in rules or []
@@ -152,10 +158,54 @@ class PermissionPolicy:
     def _match_rule(self, spec: ToolSpec, call: ToolCall) -> PolicyRule | None:
         return next((rule for rule in self.rules if rule.allows(spec, call)), None)
 
+    def _scope_gate(self, spec: ToolSpec, call: ToolCall) -> Decision | None:
+        """授权范围闸：只管主动对外的手，普通读写/检索一律不碰。
+
+        判定口径：声明式主动工具（tags 含 active/scan/exploit 等，或工具名带 scan 语义）
+        以及参数里出现 nmap/sqlmap 这类主动工具标记的调用，必须落在生效 scope 的目标集合内。
+        越界只拒本次调用（needs_approval=False），调用方接着跑别的步骤。
+        """
+        if self.scope is None or not self.scope_enforce:
+            return None
+        args = dict(call.arguments or {})
+        if not (is_active_tool(spec) or looks_offensive(args, spec.name)):
+            return None
+
+        current = self.scope.active()
+        targets = extract_targets(args)
+        if not targets:
+            return Decision(
+                False, False,
+                "scope: 主动工具必须显式给出目标（host / IP / URL），目标为空一律不跑",
+            )
+        if current is None:
+            return Decision(
+                False, False,
+                "scope: 没有生效的授权范围，先 `doubao-agent scope issue --tier loopback`（本机靶场免签）",
+            )
+        if not current.allows_tool(spec.name):
+            return Decision(
+                False, False, f"scope: #{current.id}（{current.label}）不含工具 {spec.name}",
+            )
+        outside = [t for t in targets if not current.allows_target(t)]
+        if outside:
+            return Decision(
+                False, False,
+                f"scope: 目标 {', '.join(outside[:3])} 不在 #{current.id}（{current.label}）的授权范围内"
+                f"（本步已拒，其余步骤继续）",
+            )
+        if current.tier == TIER_OPEN and ({str(t).lower() for t in (spec.tags or ())} & ACTIVE_TAGS):
+            return Decision(False, False, "scope: open 档只允许被动侦察，主动发包请换 authorized 档")
+        return None
+
     async def authorize(self, spec: ToolSpec, call: ToolCall) -> Decision:
         hit = self._match_deny(spec, call)
         if hit is not None:
             return Decision(False, False, f"策略禁止（{hit.get('reason') or hit.get('pattern')}）")
+        # 授权范围先于规则：范围内全自动，越界就是越界，规则不能替它开路
+        scope_decision = self._scope_gate(spec, call)
+        if scope_decision is not None:
+            return scope_decision
         rule = self._match_rule(spec, call)
         if rule is not None:
             return Decision(True, False, f"policy: {rule.reason}")

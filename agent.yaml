@@ -2,6 +2,9 @@ workspace: /home/user/agent-state
 runs_dir: /home/user/agent-state/runs
 db_path: /home/user/agent-state/.agent/agent.db
 permission_mode: guarded
+scope_enforce: true      # 主动工具必须落在生效 scope 的授权目标内，越界只拒那一步
+scope_autostart: true    # 启动自动签一张 loopback（只放本机/私网），出公网要显式 authorized
+scope_ttl_hours: 8
 auto_approve:
 - tool: send_message
   arguments:

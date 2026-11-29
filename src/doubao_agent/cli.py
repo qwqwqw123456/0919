@@ -76,6 +76,70 @@ async def _handle_pending_decision(runtime, text: str) -> tuple[bool, str | None
     return True, str(pending.get("task") or "") or None
 
 
+def _scope_command(cfg: Config, args: argparse.Namespace) -> int:
+    """授权范围：签一次范围，范围内的主动工具全自动跑，越界只拒那一步。"""
+    from .core.scope import ScopeStore, describe, normalize_target
+
+    store = ScopeStore(cfg.db_path)
+
+    def _split(values: list[str] | None) -> list[str]:
+        out: list[str] = []
+        for chunk in values or []:
+            for item in str(chunk).replace("，", ",").replace(" ", ",").split(","):
+                item = item.strip()
+                if item:
+                    out.append(item)
+        return out
+
+    try:
+        if args.action == "issue":
+            targets = [t for t in (normalize_target(x) for x in _split(args.targets)) if t]
+            if args.tier == "authorized" and not targets:
+                print("authorized 档必须给 --targets（域名 / IP / CIDR 清单）", file=sys.stderr)
+                return 2
+            scope = store.issue(
+                label=args.label or f"{args.tier} 范围",
+                tier=args.tier,
+                targets=targets,
+                tool_prefixes=_split(args.tools),
+                ttl_hours=args.ttl,
+                evidence_dir=args.evidence,
+                note=args.note,
+            )
+            print(f"已签发 {describe(scope)}")
+            if scope.tier == "loopback":
+                print("  只放本机与私网；要打授权外部目标：scope issue --tier authorized --targets 域名或IP")
+            return 0
+
+        if args.action == "list":
+            rows = store.list(args.status)
+            if not rows:
+                print(f"没有 {args.status} 的授权范围")
+                return 0
+            for row in rows:
+                print(describe(row))
+            return 0
+
+        if args.scope_id is None:
+            print("用法: scope issue|list|show|revoke [ID]", file=sys.stderr)
+            return 2
+        scope = store.get(args.scope_id)
+        if scope is None:
+            print("没有这张授权范围", file=sys.stderr)
+            return 1
+        if args.action == "show":
+            print(describe(scope))
+            print(f"  目标：{'、'.join(scope.targets) or '—'}")
+            print(f"  工具：{'、'.join(scope.tool_prefixes) or '全部'}")
+            print(f"  证据目录：{scope.evidence_dir or '—'}｜签发人：{scope.created_by}｜备注：{scope.note or '—'}")
+            return 0
+        ok = store.revoke(scope.id)
+        print(f"#{scope.id} 已收回" if ok else f"#{scope.id} 已经是收回状态")
+        return 0 if ok else 1
+    finally:
+        store.close()
+
+
 def _pending_command(cfg: Config, args: argparse.Namespace) -> int:
     """挂起队列：看清楚卡在哪一步，也能先放行、之后再跑。"""
     from .core.suspend import PendingTaskStore
@@ -2196,6 +2260,20 @@ def main(argv: list[str] | None = None) -> int:
     approval_parser_x.add_argument("--by", default="user", help="决策人标记")
     approval_parser_x.add_argument("--note", default="", help="备注")
 
+    scope_parser = sub.add_parser(
+        "scope", help="授权范围：签发目标集合，范围内主动工具全自动，越界只拒那一步"
+    )
+    scope_parser.add_argument("action", choices=["issue", "list", "show", "revoke"])
+    scope_parser.add_argument("scope_id", nargs="?", type=int, default=None, help="范围 ID")
+    scope_parser.add_argument("--label", default="", help="issue：名字（如 某客户外网评估）")
+    scope_parser.add_argument("--tier", choices=["loopback", "authorized", "open"], default="loopback")
+    scope_parser.add_argument("--targets", nargs="*", default=None, help="目标：域名 / IP / CIDR，空格或逗号分隔")
+    scope_parser.add_argument("--tools", nargs="*", default=None, help="限定工具名或前缀（如 toolbox.scan），空=全部")
+    scope_parser.add_argument("--ttl", type=float, default=8.0, help="有效期小时，默认 8")
+    scope_parser.add_argument("--evidence", default="", help="证据目录")
+    scope_parser.add_argument("--note", default="", help="备注")
+    scope_parser.add_argument("--status", default="active", help="list：active/expired/revoked/all")
+
     evolve_parser = sub.add_parser("evolve", help="自进化：技能用量 / 生命周期审计 / 配方蒸馏 / 缺口自造")
     evolve_parser.add_argument(
         "action", choices=["status", "audit", "pin", "unpin", "distill", "report", "forge"],
@@ -2339,6 +2417,8 @@ def main(argv: list[str] | None = None) -> int:
         return _approve_command(cfg, args)
     if args.cmd == "pending":
         return _pending_command(cfg, args)
+    if args.cmd == "scope":
+        return _scope_command(cfg, args)
 
     if args.cmd == "evolve":
         return _evolve_command(args, cfg)
