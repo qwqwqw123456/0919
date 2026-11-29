@@ -131,6 +131,7 @@ class Config:
     # 自主推进（autonomy tick --execute）单独上闸：无人值守跑，默认按次封顶，避免一次烧穿额度
     autonomy_max_calls: int = 0        # 单次自主推进的调用上限，0=不限（当前口径：只记录不设闸）
     autonomy_max_tokens: int = 0       # 单次自主推进的 token 上限，0=不限（当前口径：只记录不设闸）
+    autonomy_slim_tools: bool = True    # 自主推进只带本地工具，不自动接宿主 MCP（实测每步省 2,582 token（8,464→5,882），代价是拿不到宿主能力）
     repair_rounds: int = 1             # 规划执行失败时允许模型修正参数的轮数
     tool_retries: int = 1              # 工具失败后按策略重试的次数（仅幂等工具）
     tool_rate_limits: dict[str, int] = field(default_factory=dict)  # 按来源的每分钟调用上限
@@ -310,6 +311,7 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.max_tokens = max(0, int(data.get("max_tokens", cfg.max_tokens)))
         cfg.autonomy_max_calls = max(0, int(data.get("autonomy_max_calls", cfg.autonomy_max_calls)))
         cfg.autonomy_max_tokens = max(0, int(data.get("autonomy_max_tokens", cfg.autonomy_max_tokens)))
+        cfg.autonomy_slim_tools = bool(data.get("autonomy_slim_tools", cfg.autonomy_slim_tools))
         cfg.repair_rounds = max(0, int(data.get("repair_rounds", cfg.repair_rounds)))
         cfg.tool_retries = max(0, int(data.get("tool_retries", cfg.tool_retries)))
         limits = data.get("tool_rate_limits")

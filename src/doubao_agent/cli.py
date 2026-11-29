@@ -1194,6 +1194,11 @@ async def _autonomy_command(runtime: Runtime, args: argparse.Namespace) -> int:
                 f"今日推进：#{goal['id']} {goal['title']}（P{goal['priority']}，进度 {goal['progress']}%）\n"
                 f"下一步：{task['task']}"
             )
+            print(
+                "工具面：" + ("只带本地工具（autonomy_slim_tools=1，宿主 MCP 不接入）"
+                              if not runtime.config.mcp_auto_discover
+                              else "含宿主 MCP 自动探测（autonomy_slim_tools=0）")
+            )
             if not args.execute:
                 print("（预演完成：加 --execute 才真跑，会消耗模型预算）")
                 return 0
@@ -1649,6 +1654,10 @@ async def _parallel_command(runtime: Runtime, args: argparse.Namespace) -> int:
 
 
 async def _run_cli(args: argparse.Namespace, cfg: Config) -> int:
+    # 自主推进默认只带本地工具：宿主 MCP 的工具面会把每步 prompt 多撑 2,582 token（实测 8,464 vs 5,882），
+    # 且它的传输层在长任务里不稳定。要宿主能力时把 autonomy_slim_tools 置 false 再跑。
+    if args.cmd == "autonomy" and getattr(args, "action", "") == "tick" and cfg.autonomy_slim_tools:
+        cfg.mcp_auto_discover = False
     if args.cmd == "eval-tasks":
         # 评测只量本体系闭环，不挂宿主 MCP：它的传输层在不同任务里关停会抛 cancel scope 错，把整批带崩
         cfg.mcp_auto_discover = False

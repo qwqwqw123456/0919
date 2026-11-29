@@ -19,10 +19,11 @@ def test_autonomy_gate_config_parses(tmp_path) -> None:
     from doubao_agent.config import load_config
 
     cfg_file = tmp_path / "agent.yaml"
-    cfg_file.write_text("autonomy_max_calls: 40\nautonomy_max_tokens: 200000\n", "utf-8")
+    cfg_file.write_text("autonomy_max_calls: 40\nautonomy_max_tokens: 200000\nautonomy_slim_tools: false\n", "utf-8")
     cfg = load_config(cfg_file)
     assert cfg.autonomy_max_calls == 40
     assert cfg.autonomy_max_tokens == 200_000
+    assert cfg.autonomy_slim_tools is False
 
 
 def test_spawn_agent_accepts_usage_meter(tmp_path) -> None:

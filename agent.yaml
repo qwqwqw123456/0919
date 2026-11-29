@@ -42,6 +42,7 @@ max_steps: 0
 max_calls: 0
 max_tokens: 0
 autonomy_max_calls: 0
+autonomy_slim_tools: true   # 自主推进只带本地工具，不接宿主 MCP（实测每步省 2,582 token（8,464→5,882），代价是拿不到宿主能力）
 autonomy_max_tokens: 0
 repair_rounds: 1
 tool_retries: 1
