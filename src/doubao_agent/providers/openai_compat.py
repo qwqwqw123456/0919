@@ -93,7 +93,9 @@ class OpenAICompatProvider:
                     retryable = net is not None and response.status_code in net.retry_status
                     # 用异常把状态码带上，避免上层只能看字符串
                     err = httpx.HTTPStatusError(
-                        f"HTTP {response.status_code}", request=response.request, response=response
+                        f"HTTP {response.status_code}: {(response.text or '')[:400]}",
+                        request=response.request,
+                        response=response,
                     )
                     if retryable and attempt + 1 < attempts:
                         last = err
