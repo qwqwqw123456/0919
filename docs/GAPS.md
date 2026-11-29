@@ -62,6 +62,12 @@
 | B | 结果只留在会话里，Agent 不能主动推给人 | `core/outbound.py`：`Notifier` 出口统一 脱敏 → 去重（`dedupe_hours`）→ 滚动 24h 日上限（`daily_limit`）→ 发送 → 记账；`outbox` 表留 status/error；transport 支持 console / 飞书 webhook / SMTP，配置走 `agent.yaml: outbound` 或环境变量 | `tests/test_outbound.py` 6 条；实跑重复内容判 `duplicate`、第 4 条判 `limited`、失败留痕 |
 | C | 画像散在记忆里，无键值、无来源/置信/冲突历史、不能停用 | `core/profile.py`：`profile_entries` + `profile_history` 两表，`set/get/list/forget/history/context_text`；改值保留旧值进历史，敏感键（password/token/secret/key/密码/密钥/凭证）直接拒写；`context_text` 一行注入 system prompt 且受字符预算约束 | `tests/test_profile.py` 6 条；实跑 set→改口→history 留「老板 → 豆神」→ forget 后不再注入 |
 
+## 2.6 已判定不做（不是缺口）
+
+| 项 | 判定 | 理由 |
+| --- | --- | --- |
+| 沙盒镜像预演（Docker） | **不做**（2026-11-29 判定） | ① 闸门只剩付费，付费的风险是“扣钱”，预演既拦不住扣钱、也替代不了那句人点头；② 宿主云电脑本身就是一次性镜像（重启回滚初始镜像、仅 `/home/user` 持久），隔离层平台已给，再套 Docker 是重复建设还占磁盘；③ 预演 + 真跑是两次执行，对外部 API 不保证等价，重放可能变成两次扣费。只有将来出现“跑外部不可信代码”或“要可复现构建”的需求，才重新评估 |
+
 ## 3. 平台侧底座（运行时不承担，需向宿主确认归属）
 
 | # | 事项 | 说明 |
