@@ -39,7 +39,7 @@ guard:
 planning:
   enabled: false
 skills_dir: /home/user/agent-state/skills
-context_limit: 24  # 24 条即压缩：prompt 压到 2.4 万左右，避免大 prompt 触发通道 500/超时
+context_limit: 40  # 40 条才压缩：保住早期口径，压太早会丢前情（24 条实测容易忘事）
 scheduler_enabled: true
 scheduler_interval: 30
 max_steps: 0
