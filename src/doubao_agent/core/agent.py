@@ -1226,6 +1226,7 @@ class Agent:
                 risk=spec.risk.value,
                 allowed=False,
                 reason=f"挂起 #{pending.get('id')}：对话确认后再执行",
+                needs_approval=True,
             )
             raise
         self.audit.append(
@@ -1235,6 +1236,7 @@ class Agent:
             risk=spec.risk.value,
             allowed=decision.allowed,
             reason=decision.reason,
+            needs_approval=decision.needs_approval,
         )
         if not decision.allowed:
             self._denied_tools.add(spec.name)

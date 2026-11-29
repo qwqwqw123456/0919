@@ -165,3 +165,92 @@ def summarize_arguments(arguments: dict[str, Any] | None, limit: int = 400) -> s
         parts.append(f"{key}={text}")
     summary = "，".join(parts)
     return summary[:limit]
+
+
+def approval_stats(runs_dir: str | Path, db_path: str | Path, days: int = 7) -> dict[str, Any]:
+    """近 N 天的审批面统计：直接放行 / 付费挂起 / 超时 三类计数与占比。
+
+    数据源是审计链里的 permission 事件（每笔工具调用一条，带 hash 可验），
+    超时单独从审批表取（挂起后到期未决）。拿不到的历史条目按 reason 关键字归类，
+    不做任何估算或补齐。
+    """
+    from collections import Counter
+    from datetime import datetime, timedelta, timezone
+    import json
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    counts = {"auto": 0, "paid": 0, "blocked": 0}
+    paid_tools: Counter[str] = Counter()
+    blocked_tools: Counter[str] = Counter()
+
+    for path in sorted(Path(runs_dir).glob("*/audit.jsonl")):
+        try:
+            handle = path.open(encoding="utf-8")
+        except OSError:
+            continue
+        with handle:
+            for line in handle:
+                if '"permission"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if entry.get("event") != "permission":
+                    continue
+                try:
+                    moment = datetime.fromisoformat(str(entry.get("ts")))
+                except ValueError:
+                    continue
+                if moment.tzinfo is None:
+                    moment = moment.replace(tzinfo=timezone.utc)
+                if moment < cutoff:
+                    continue
+                reason = str(entry.get("reason") or "")
+                # 只认语义标记，不认解释文本里的字样：新版记录带 needs_approval，
+                # 旧版按 reason 前缀（"挂起"/"L3 付费动作"）归付费，其余放行/拦截按 allowed 定。
+                paid = bool(entry.get("needs_approval")) or reason.startswith("挂起") \
+                    or reason.startswith("L3 付费动作")
+                if paid:
+                    counts["paid"] += 1
+                    paid_tools[str(entry.get("tool") or "?")] += 1
+                elif entry.get("allowed"):
+                    counts["auto"] += 1
+                else:
+                    counts["blocked"] += 1
+                    blocked_tools[str(entry.get("tool") or "?")] += 1
+
+    timeout = 0
+    expired_tools: Counter[str] = Counter()
+    try:
+        conn = connect_db(db_path)
+    except Exception:  # noqa: BLE001 - 统计不因库缺失而中断
+        conn = None
+    if conn is not None:
+        try:
+            rows = conn.execute(
+                "SELECT tool, COUNT(*) FROM approvals "
+                "WHERE status IN ('expired','timeout') AND created_at >= ? GROUP BY tool",
+                (cutoff.timestamp(),),
+            ).fetchall()
+            for tool, n in rows:
+                timeout += int(n)
+                expired_tools[str(tool)] += int(n)
+        except Exception:  # noqa: BLE001 - 表不存在就是没挂起过
+            pass
+
+    handled = counts["auto"] + counts["blocked"] + counts["paid"]
+    total = handled + timeout
+    return {
+        "days": days,
+        "since": cutoff.isoformat(),
+        "auto": counts["auto"],
+        "paid": counts["paid"],
+        "timeout": timeout,
+        "blocked": counts["blocked"],
+        "total": total,
+        "auto_share": (counts["auto"] / total) if total else 0.0,
+        "paid_tools": dict(paid_tools),
+        "blocked_tools": dict(blocked_tools),
+        "expired_tools": dict(expired_tools),
+    }

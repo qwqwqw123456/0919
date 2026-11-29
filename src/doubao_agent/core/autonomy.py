@@ -285,9 +285,13 @@ class GoalStore:
                 self.add_gap(goal_id, f"连续 {stall} 轮无进展：{summary or '无摘要'}")
 
         all_verified = self._all_steps_verified(goal_id)
-        if verdict == "done" or (all_verified and self.steps(goal_id)):
+        if all_verified and self.steps(goal_id):
             status = "done"
             progress = 100
+        elif verdict == "done":
+            # 还有步骤没结：只算这一步推进，不把整目标判完成（否则数字是假的）
+            progress = min(95, progress)
+            status = goal["status"]
 
         with self._lock:
             self._conn.execute(

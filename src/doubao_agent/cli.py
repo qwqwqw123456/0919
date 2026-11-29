@@ -699,6 +699,26 @@ def _approve_command(cfg: Config, args: argparse.Namespace) -> int:
     """审批中心：看有哪些高危操作在等人，一键放行或驳回。"""
     from .core.approval import ApprovalStore
 
+    if args.action == "stats":
+        from .core.approval import approval_stats
+
+        days = int(getattr(args, "days", 7) or 7)
+        stats = approval_stats(cfg.runs_dir, cfg.db_path, days)
+        if not stats["total"]:
+            print(f"近 {days} 天没有审批记录（审计链里没有 permission 事件）")
+            return 0
+        print(f"近 {days} 天审批面：{stats['total']} 笔工具调用（自 {stats['since'][:10]} 起）")
+        for label, key in (("直接放行", "auto"), ("付费挂起", "paid"), ("超时未决", "timeout"), ("策略拦截", "blocked")):
+            n = stats[key]
+            print(f"  {label}\t{n:>6}\t{n / stats['total'] * 100:5.1f}%")
+        for key, title in (("paid_tools", "付费挂起工具"), ("blocked_tools", "拦截工具"), ("expired_tools", "超时工具")):
+            if stats[key]:
+                detail = "、".join(f"{k}({v})" for k, v in sorted(stats[key].items(), key=lambda x: -x[1]))
+                print(f"  {title}：{detail}")
+        share = stats["auto_share"]
+        print(f"直接放行占比 {share * 100:.1f}%（门槛 ≥90%）→ {'达标' if share >= 0.9 else '未达标'}")
+        return 0
+
     store = ApprovalStore(cfg.db_path)
     try:
         if args.action == "list":
@@ -2168,7 +2188,8 @@ def main(argv: list[str] | None = None) -> int:
     approval_parser_x = sub.add_parser(
         "approve", help="审批中心：待确认列表 / 一键放行 / 驳回（高危操作弹窗的同一份数据）"
     )
-    approval_parser_x.add_argument("action", choices=["list", "show", "allow", "deny"])
+    approval_parser_x.add_argument("action", choices=["list", "show", "allow", "deny", "stats"])
+    approval_parser_x.add_argument("--days", type=int, default=7, help="stats：统计窗口天数")
     approval_parser_x.add_argument("request_id", nargs="?", type=int, default=None, help="审批请求 ID")
     approval_parser_x.add_argument("--status", default="pending", help="list：pending/approved/denied/expired/all")
     approval_parser_x.add_argument("--token", default="", help="一次性令牌（可选）")

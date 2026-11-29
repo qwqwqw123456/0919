@@ -145,3 +145,43 @@ def test_autonomy_mcp_prefixes_default_browser_only():
     from doubao_agent.config import Config
 
     assert Config().autonomy_mcp_prefixes == ["browser_"]
+
+
+def test_approval_stats_counts_by_decision_not_by_wording(tmp_path):
+    """放行解释里出现“付费”字样不能被误判成付费挂起。"""
+    import json
+    from pathlib import Path
+
+    from doubao_agent.core.approval import approval_stats
+
+    run = Path(tmp_path) / "s1"
+    run.mkdir()
+    entries = [
+        {"event": "permission", "ts": "2026-11-29T01:00:00+00:00", "tool": "script.run_shell",
+         "allowed": True, "reason": "guarded: 直接放行（唯一 L3 是付费）"},
+        {"event": "permission", "ts": "2026-11-29T01:01:00+00:00", "tool": "script.run_shell",
+         "allowed": True, "reason": "L3 付费动作（唯一高危，必须人确认）", "needs_approval": True},
+        {"event": "permission", "ts": "2026-11-29T01:02:00+00:00", "tool": "x",
+         "allowed": False, "reason": "策略禁止（删除）"},
+        {"event": "tool_call", "ts": "2026-11-29T01:03:00+00:00", "tool": "script.run_shell"},
+    ]
+    (run / "audit.jsonl").write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in entries), "utf-8")
+    stats = approval_stats(tmp_path, Path(tmp_path) / "none.db", 7)
+    assert (stats["auto"], stats["paid"], stats["blocked"]) == (1, 1, 1)
+    assert stats["paid_tools"] == {"script.run_shell": 1}
+
+
+def test_done_on_one_step_does_not_close_whole_goal(tmp_path):
+    """只结一个步骤、目标还有 pending 时，不能把进度写成 100 / 状态写成 done。"""
+    from doubao_agent.core.autonomy import GoalStore
+
+    store = GoalStore(str(tmp_path / "a.db"))
+    goal = store.add("g", priority=5)
+    goal_id = int(goal["id"])
+    step_a = store.add_step(goal_id, "第一步", acceptance="a")
+    store.add_step(goal_id, "第二步", acceptance="b")
+    store.record(goal_id, "done", "只做完一步", step_id=int(step_a["id"]))
+    row = store.get(goal_id)
+    assert row["status"] == "active"
+    assert int(row["progress"]) <= 95
+    assert int(row["progress"]) > 0
