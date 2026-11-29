@@ -53,8 +53,9 @@ def test_compact_keeps_user_points_and_newest_messages() -> None:
 
     assert len(trimmed) <= 8
     assert trimmed[0]["content"].startswith("sys")
-    assert "早期要点" in trimmed[0]["content"]
-    assert trimmed[1]["role"] == "user"
+    assert trimmed[1]["role"] == "system"
+    assert "早期要点" in trimmed[1]["content"]
+    assert trimmed[2]["role"] == "user"
     assert digest, "被裁掉的助手结论应被抽出来"
 
 
@@ -63,7 +64,9 @@ def test_compact_extracts_assistant_conclusions_into_system_note() -> None:
 
     trimmed, digest = _compact(messages, 6)
 
-    assert "【早期结论" in trimmed[0]["content"]
+    notes = "\n".join(m["content"] for m in trimmed if m["role"] == "system")
+    assert "【早期结论" in notes
+    assert trimmed[0]["content"].startswith("sys") and "早期结论" not in trimmed[0]["content"]
     assert any("结论" in line for line in digest)
     # 只保留含结论词的句子，不把整段助手回复塞进去
     assert all(len(line) <= 120 for line in digest)
@@ -125,8 +128,10 @@ def test_compact_injects_model_note_into_system() -> None:
 
     trimmed, _ = _compact(messages, 8, model_note="浓缩结论：口径定为 v9")
 
-    assert "【早期要点（模型浓缩" in trimmed[0]["content"]
-    assert "口径定为 v9" in trimmed[0]["content"]
+    notes = "\n".join(m["content"] for m in trimmed if m["role"] == "system")
+    assert "【早期要点（模型浓缩" in notes
+    assert "口径定为 v9" in notes
+    assert trimmed[0]["content"].startswith("sys") and "口径定为 v9" not in trimmed[0]["content"]
 
 
 async def test_summarize_dropped_returns_provider_text() -> None:

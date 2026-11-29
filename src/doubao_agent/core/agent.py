@@ -84,16 +84,25 @@ _MODEL_SUMMARY_HEADER = "【早期要点（模型浓缩，工具细节已省略�
 
 def _split(
     messages: list[dict[str, Any]], limit: int
-) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
-    """按上下文边界拆出 system、保留消息与被裁掉的早期消息。"""
-    system, rest = messages[0], messages[1:]
-    keep = rest[-(limit - 1):]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """按上下文边界拆出头部 system 组、保留消息与被裁掉的早期消息。
+
+    头部连续的 system 消息（稳定前缀 + 会话内可变段）整体保留且永不裁剪：
+    第一条必须逐字节稳定，否则缓存前缀全废。
+    """
+    head = 0
+    while head < len(messages) and messages[head].get("role") == "system":
+        head += 1
+    headers = list(messages[:head]) or [{"role": "system", "content": ""}]
+    rest = messages[head:]
+    keep_count = max(1, limit - len(headers))
+    keep = rest[-keep_count:]
     for index, message in enumerate(keep):
         if message.get("role") == "user":
             keep = keep[index:]
             break
     dropped = rest[:len(rest) - len(keep)]
-    return system, keep, dropped
+    return headers, keep, dropped
 
 
 async def _summarize_dropped(
@@ -148,7 +157,7 @@ def _compact(
     """
     if limit <= 2 or len(messages) <= limit:
         return messages, []
-    system, keep, dropped = _split(messages, limit)
+    headers, keep, dropped = _split(messages, limit)
     early: list[str] = []
     conclusions: list[str] = []
     for message in dropped:
@@ -158,7 +167,6 @@ def _compact(
                 early.append(text)
         else:
             conclusions.extend(_conclusion_lines(message))
-    system_message = dict(system)
     notes: list[str] = []
     if model_note:
         notes.append(_MODEL_SUMMARY_HEADER + "\n" + model_note)
@@ -168,8 +176,20 @@ def _compact(
     if unique_conclusions:
         notes.append(_CONCLUSION_HEADER + "\n- " + "\n- ".join(unique_conclusions))
     if notes:
-        system_message["content"] = str(system.get("content") or "") + "\n\n" + "\n\n".join(notes)
-    return [system_message, *keep], unique_conclusions
+        # 压缩注记绝不并进 headers[0]：它一动，整段缓存前缀就废
+        merged = "\n\n".join(notes)
+        if len(system := headers) >= 2:
+            last = dict(headers[-1])
+            last["content"] = str(last.get("content") or "") + "\n\n" + merged
+            headers = [*headers[:-1], last]
+        else:
+            headers = [headers[0], {"role": "system", "content": merged}]
+    # 注记可能新增一条 header，总条数仍要卡在 limit 内：先从最老的对话开始丢
+    while len(headers) + len(keep) > limit and len(keep) > 1:
+        keep = keep[1:]
+        while keep and keep[0].get("role") != "user":
+            keep = keep[1:]
+    return [*headers, *keep], unique_conclusions
 
 
 def _trim_messages(messages: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
@@ -445,7 +465,11 @@ class Agent:
             await result
 
     def _system_prompt_for(self, task: str) -> str:
-        """把长期偏好与相关记忆注入系统提示；偏好永远优先于临时召回。"""
+        """产出「会话内可变段」：画像 / 工作态 / 偏好 / 召回 / 技能提示。
+
+        这一段与任务相关、每个会话都不同，因此必须放在稳定前缀之后单独成条，
+        不能拼进第一条 system——否则跨会话缓存前缀被打断，命中率掉到两成。
+        """
         preferences = self.memory.top("preference", limit=5)
         seen = {item["id"] for item in preferences}
         recalled = [item for item in self.memory.recall(task, limit=8) if item["id"] not in seen]
@@ -784,9 +808,12 @@ class Agent:
         self.audit.append(session_id, "start", task=task, resumed=bool(history))
         await self._emit(on_event, {"type": "start", "session": session_id, "task": task})
 
-        system = self._system_prompt_for(task)
+        dynamic = self._system_prompt_for(task)
 
-        messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+        # 第一条永远是逐字节相同的静态 SYSTEM_PROMPT；可变段单独成条紧随其后
+        messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        if dynamic:
+            messages.append({"role": "system", "content": dynamic})
         messages.extend(history)
         if not history:
             user_message = {"role": "user", "content": build_user_content(task, images)}

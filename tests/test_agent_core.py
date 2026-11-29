@@ -175,9 +175,13 @@ async def test_preferences_are_injected_into_system_prompt(tmp_path) -> None:
     await agent.run("帮我整理数据")
 
     assert provider.messages is not None
-    system = provider.messages[0]["content"]
-    assert "用户长期偏好" in system
-    assert "回答尽量用表格" in system
+    # 第一条必须是逐字节稳定的静态前缀，动态偏好另起一条紧随其后
+    from doubao_agent.core.agent import SYSTEM_PROMPT
+
+    assert provider.messages[0]["content"] == SYSTEM_PROMPT
+    dynamic = provider.messages[1]["content"]
+    assert "用户长期偏好" in dynamic
+    assert "回答尽量用表格" in dynamic
 
 
 def test_trim_messages_keeps_system_and_user_boundary() -> None:
@@ -191,10 +195,12 @@ def test_trim_messages_keeps_system_and_user_boundary() -> None:
 
     trimmed = _trim_messages(messages, 8)
 
-    assert trimmed[0]["content"].startswith("sys")
-    assert "早期要点" in trimmed[0]["content"]
+    # 稳定前缀原样不动，压缩注记另起一条 system，对话从下一条开始
+    assert trimmed[0]["content"] == "sys"
+    assert trimmed[1]["role"] == "system"
+    assert "早期要点" in trimmed[1]["content"]
     assert len(trimmed) <= 8
-    assert trimmed[1]["role"] == "user"
+    assert trimmed[2]["role"] == "user"
 
 
 def test_trim_messages_preserves_early_user_points_in_system() -> None:
@@ -210,9 +216,11 @@ def test_trim_messages_preserves_early_user_points_in_system() -> None:
 
     trimmed = _trim_messages(messages, 6)
 
-    assert "目标：统计季度销售额" in trimmed[0]["content"]
-    assert "敏感工具结果" not in trimmed[0]["content"]
-    assert trimmed[1]["role"] == "user"
+    notes = "\n".join(m["content"] for m in trimmed if m["role"] == "system")
+    assert trimmed[0]["content"] == "sys"
+    assert "目标：统计季度销售额" in notes
+    assert "敏感工具结果" not in notes
+    assert trimmed[2]["role"] == "user"
 
 
 def test_extract_text_handles_multimodal_parts() -> None:
