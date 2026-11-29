@@ -66,10 +66,10 @@ model_fallback:
   api_key_env: OPENAI_API_KEY
   temperature: 0.2
 bridge:
-  enabled: false
-  url: ''
-  token: ''
-  capabilities_path: /capabilities
+  enabled: true
+  url: 'http://127.0.0.1:8770'
+  token: ''  # 从 AGENT_BRIDGE_TOKEN 注入，不入库
+  capabilities_path: '/capabilities'
   fallback: true
 mcp_servers: []
 api_sources: []
