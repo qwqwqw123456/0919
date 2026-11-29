@@ -24,7 +24,7 @@ from .recipe import RecipeStore
 from .session import SessionStore
 from .telemetry import Telemetry
 from .router import decide_route, is_sampled, stratum_of
-from .usage import UsageMeter
+from .usage import UsageMeter, cached_tokens_of
 from .working import WorkingMemory
 
 SYSTEM_PROMPT = """你是运行在豆包云电脑上的通用 AI Agent。
@@ -254,6 +254,21 @@ def build_user_content(task: str, images: list[str] | None) -> Any:
     return parts
 
 
+def _usage_attrs(usage: dict[str, Any] | None) -> dict[str, Any]:
+    """把一次调用的 token 明细压成 span 属性；取不到的字段不写，避免零值冒充真实。"""
+    if not usage:
+        return {}
+    prompt = int(usage.get("prompt_tokens") or 0)
+    completion = int(usage.get("completion_tokens") or 0)
+    cached = cached_tokens_of(usage)
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "cached_tokens": cached,
+        "cache_hit_rate": round(cached / prompt, 4) if prompt > 0 else 0.0,
+    }
+
+
 class Agent:
     def __init__(
         self,
@@ -336,6 +351,8 @@ class Agent:
         self.telemetry = telemetry
         self.tool_retries = max(0, int(tool_retries))
         self._recalled_ids: list[int] = []
+        # 最近一次模型调用的 token 明细（含缓存命中），供 span 与排障使用
+        self._last_usage_attrs: dict[str, Any] = {}
         self._allow_replay = False
         # 会话级产物清单：只扫本会话目录，按路径去重，不做 mtime 缓存（避免同一时间片内漏扫）。
         self._artifact_seen: dict[str, set[str]] = {}
@@ -349,6 +366,8 @@ class Agent:
         self.usage.record(usage)
         if self.total_usage is not None:
             self.total_usage.record(usage)
+        # 本次模型调用的 token 明细留给 model.complete 的 span，便于事后核缓存命中率
+        self._last_usage_attrs = _usage_attrs(usage)
 
     async def _complete(
         self,
@@ -358,6 +377,7 @@ class Agent:
     ) -> dict[str, Any]:
         started = time.perf_counter()
         ok = True
+        usage_attrs: dict[str, Any] = {}
         try:
             model_note: str | None = None
             if self.model_summary and type(self.provider).__name__ != "MockProvider":
@@ -372,6 +392,7 @@ class Agent:
                 try:
                     reply = await self.provider.complete(trimmed, tools)
                     self._record_usage(reply.get("usage"))
+                    usage_attrs = self._last_usage_attrs
                     self.last_degraded = None
                     return reply
                 except Exception as exc:  # noqa: BLE001 - 端点异常在这里统一收敛
@@ -390,6 +411,7 @@ class Agent:
                         f"主备模型均不可用：{_describe(last_error)} / {_describe(exc)}"
                     ) from exc
                 self._record_usage(reply.get("usage"))
+                usage_attrs = self._last_usage_attrs
                 reason = _describe(last_error)
                 reply["degraded"] = reason
                 reply["degraded_provider"] = type(self.fallback_provider).__name__
@@ -408,7 +430,11 @@ class Agent:
                     kind="model",
                     ok=ok,
                     duration_ms=int((time.perf_counter() - started) * 1000),
-                    attributes={"messages": len(messages), "tools": len(tools)},
+                    attributes={
+                        "messages": len(messages),
+                        "tools": len(tools),
+                        **usage_attrs,
+                    },
                 )
 
     async def _emit(self, callback: Callable[[dict[str, Any]], Any] | None, event: dict[str, Any]) -> None:

@@ -256,7 +256,10 @@ def _print_event(event: dict[str, Any]) -> None:
 
 def _usage_line(result: dict[str, Any]) -> str:
     usage = result.get("usage") or {}
-    return f"调用={usage.get('calls', 0)} tokens={usage.get('total_tokens', 0)}"
+    cache = ""
+    if usage.get("prompt_tokens"):
+        cache = f" cache={float(usage.get('cache_hit_rate') or 0) * 100:.1f}%"
+    return f"调用={usage.get('calls', 0)} tokens={usage.get('total_tokens', 0)}{cache}"
 
 
 def _collect_run_usage(runs_dir: str) -> list[dict[str, Any]]:
@@ -289,6 +292,8 @@ def _collect_run_usage(runs_dir: str) -> list[dict[str, Any]]:
                     "ts": stamp,
                     "calls": int(usage.get("calls") or 0),
                     "tokens": int(usage.get("total_tokens") or 0),
+                    "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+                    "cached_tokens": int(usage.get("cached_tokens") or 0),
                 }
             )
     return rows
@@ -364,7 +369,11 @@ def _usage_command(args: argparse.Namespace, cfg: Config) -> int:
     calls = sum(r["calls"] for r in rows)
     left = quota - used
     pct = (used / quota * 100) if quota else 0.0
+    prompt_total = sum(r.get("prompt_tokens", 0) for r in rows)
+    cached_total = sum(r.get("cached_tokens", 0) for r in rows)
+    rate = (cached_total / prompt_total * 100) if prompt_total else 0.0
     print(f"会话 {len(rows)} 个 ｜ 调用 {calls} 次 ｜ 已用 {used:,} token")
+    print(f"缓存命中 {cached_total:,} / {prompt_total:,} prompt token ｜ 命中率 {rate:.1f}%")
     if quota:
         print(f"总额度 {quota:,} ｜ 剩余 {left:,} ｜ 已用 {pct:.1f}%")
     if args.detail and rows:

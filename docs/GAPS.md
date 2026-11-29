@@ -54,12 +54,13 @@
 | G9 | **跨 Agent 协议** | A2A 0.3.0 **双向已落地**：服务端 card + `/a2a`（`message/send`/`message/stream`/`tasks/get`/`tasks/cancel`），task 即本机会话；客户端 `core/a2a_client.py` + 工具 `a2a.discover/send/cancel` + CLI `a2a`，默认只允许回环、外部地址须显式加白名单；待办：跨进程共享记忆契约、push notification | 记忆与结果契约跨 Agent 一致；远端推送可回调 |
 | G10 | **桌面 GUI 视觉后端** | 浏览器 9 + 桌面 8 兜底工具目录在；执行依赖宿主桥，沙箱内真实截图/键鼠后端未适配 | 经宿主通道完成一次非 Web 客户端的截图、定位、点击；协议不符时有明确降级提示 |
 
-## 2.5 本轮补的三处（A/B/C，已落地）
+## 2.5 本轮补的四处（A/B/C/D，已落地）
 
 | # | 原先缺口 | 落地证据 | 验收 |
 | --- | --- | --- | --- |
 | A | 无「一句话 → 任务卡」入口，只能手写 cron | `core/intake.py`：`parse_task` 把中文原话拆成 对象/条件/频率/到期/动作/确认级/原话，识别不到写 `warnings` 不编造；CLI `intake [--save]`，`--save` 直接 `scheduler.add` 并把任务卡写进描述 | `tests/test_intake.py` 8 条；实跑「盯着声音玩具北京场开票，有票就提醒我」「每天下午4点提醒我发最终版资料」「帮订明天晚上7点4人的餐厅」均按预期出卡 |
 | B | 结果只留在会话里，Agent 不能主动推给人 | `core/outbound.py`：`Notifier` 出口统一 脱敏 → 去重（`dedupe_hours`）→ 滚动 24h 日上限（`daily_limit`）→ 发送 → 记账；`outbox` 表留 status/error；transport 支持 console / 飞书 webhook / SMTP，配置走 `agent.yaml: outbound` 或环境变量 | `tests/test_outbound.py` 6 条；实跑重复内容判 `duplicate`、第 4 条判 `limited`、失败留痕 |
+| D | **成本不透明：token 与缓存命中完全不可见** | `core/usage.py` 增 `cached_tokens` 采集（兼容 OpenAI `prompt_tokens_details.cached_tokens`、顶层 `cached_tokens`、Anthropic `cache_read_input_tokens`），`snapshot()` 出 `cache_hit_rate`；`core/agent.py` 的 `model.complete` span 落 `prompt/completion/cached/cache_hit_rate`；CLI `run` 行尾与 `usage` 汇总显示命中率 | `tests/test_usage_cache.py` 7 条；全量 457 passed（基线 450）。**实跑实测**：LongCat-2.5-Preview 只在**整段 prompt 逐字相同**时命中（重复同一请求 2415 命中 2304；尾部加一句或多一条消息即 0），故多步 Agent 循环天然 0% 命中，前缀稳定化在本通道拿不到收益；要真正吃到前缀缓存红利须换支持增量前缀缓存的通道 |
 | C | 画像散在记忆里，无键值、无来源/置信/冲突历史、不能停用 | `core/profile.py`：`profile_entries` + `profile_history` 两表，`set/get/list/forget/history/context_text`；改值保留旧值进历史，敏感键（password/token/secret/key/密码/密钥/凭证）直接拒写；`context_text` 一行注入 system prompt 且受字符预算约束 | `tests/test_profile.py` 6 条；实跑 set→改口→history 留「老板 → 豆神」→ forget 后不再注入 |
 
 ## 2.6 已判定不做（不是缺口）
