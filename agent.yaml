@@ -2,8 +2,8 @@ workspace: /home/user/agent-state
 runs_dir: /home/user/agent-state/runs
 db_path: /home/user/agent-state/.agent/agent.db
 permission_mode: guarded
-scope_enforce: true      # 主动工具必须落在生效 scope 的授权目标内，越界只拒那一步
-scope_autostart: true    # 启动自动签一张 recon：nmap/nuclei/ffuf 等侦察全自动，利用类动作才要 authorized
+scope_enforce: true
+scope_autostart: true
 scope_autostart_tier: recon
 scope_ttl_hours: 168
 auto_approve:
@@ -39,14 +39,14 @@ guard:
 planning:
   enabled: false
 skills_dir: /home/user/agent-state/skills
-context_limit: 40  # 40 条才压缩：保住早期口径，压太早会丢前情（24 条实测容易忘事）
+context_limit: 40
 scheduler_enabled: true
 scheduler_interval: 30
 max_steps: 0
 max_calls: 0
 max_tokens: 0
 autonomy_max_calls: 0
-autonomy_slim_tools: true   # 自主推进只带本地工具，不接宿主 MCP（实测每步省 2,582 token（8,464→5,882），代价是拿不到宿主能力）
+autonomy_slim_tools: true
 autonomy_max_tokens: 0
 repair_rounds: 1
 tool_retries: 1
@@ -79,7 +79,3 @@ a2a_allow:
 - ::1
 policy:
   preset: balanced
-  model:
-    timeout: 180.0
-    first_byte: 30.0
-    retries: 2

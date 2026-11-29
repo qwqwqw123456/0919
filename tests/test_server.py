@@ -75,6 +75,22 @@ def test_policy_endpoints_expose_and_apply(tmp_path) -> None:
         assert any(r["key"] == "model.retries" and int(r["value"]) == 3 for r in rows)
 
 
+def test_perf_falls_back_when_agent_has_none(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from doubao_agent.server.app import _resolve_perf
+
+    cfg = _config(tmp_path)
+    path = tmp_path / "agent.yaml"
+    path.write_text("policy:\n  preset: turbo\n", encoding="utf-8")
+    agent = SimpleNamespace(perf=None)
+    runtime = SimpleNamespace(agent=agent, config=SimpleNamespace(config_path=str(path)))
+    perf = _resolve_perf(runtime)
+    # 不再 404：现场补出来的策略表能直接用，且回挂到 agent 上供后续复用
+    assert perf.snapshot()["preset"] == "turbo"
+    assert agent.perf is perf
+
+
 def test_tree_endpoints_expose_state_and_validate(tmp_path) -> None:
     with TestClient(create_app(_config(tmp_path))) as client:
         body = client.get("/api/tree").json()

@@ -24,6 +24,24 @@ from ..types import ToolSpec
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+def _resolve_perf(runtime: Runtime) -> Any:
+    """策略层缺失时现场补一份，控制台永远不该因为「没挂 perf」而 404。"""
+    perf = getattr(getattr(runtime, "agent", None), "perf", None)
+    if perf is not None:
+        return perf
+    from ..core.netpolicy import Policy
+
+    path = getattr(getattr(runtime, "config", None), "config_path", None)
+    perf = Policy(str(path) if path else None)
+    agent = getattr(runtime, "agent", None)
+    if agent is not None:
+        try:
+            agent.perf = perf
+        except Exception:
+            pass
+    return perf
+
+
 def _base_url(config: Config) -> str:
     host = (config.serve_host or "127.0.0.1").strip() or "127.0.0.1"
     port = int(getattr(config, "port", 0) or 8765)
@@ -387,9 +405,7 @@ def create_app(config: Config) -> FastAPI:
         return rt().telemetry.list(session_id)
 
     def _perf() -> Any:
-        perf = getattr(rt().agent, "perf", None)
-        if perf is None:
-            raise HTTPException(status_code=404, detail="策略层未启用")
+        return _resolve_perf(rt())
         return perf
 
     @app.get("/api/policy")

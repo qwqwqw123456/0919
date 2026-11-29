@@ -407,6 +407,8 @@ class Runtime:
             provider_retries=self.agent.provider_retries,
             retry_delay=self.agent.retry_delay,
             model_summary=self.agent.model_summary,
+            # 策略层必须透传，否则子智能体退回旧字段的超时/重试，和主智能体两套节奏
+            perf=self.agent.perf,
             journal=self.journal,
             telemetry=self.telemetry,
             tool_retries=self.config.tool_retries,
