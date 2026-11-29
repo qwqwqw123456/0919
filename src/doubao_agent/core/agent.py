@@ -373,6 +373,8 @@ class Agent:
         self._recalled_ids: list[int] = []
         # 最近一次模型调用的 token 明细（含缓存命中），供 span 与排障使用
         self._last_usage_attrs: dict[str, Any] = {}
+        # 自上次模型调用以来实际执行过的工具：用来把 token 归因到工具，而不是按数量均摊
+        self._pending_tools: list[str] = []
         self._allow_replay = False
         # 会话级产物清单：只扫本会话目录，按路径去重，不做 mtime 缓存（避免同一时间片内漏扫）。
         self._artifact_seen: dict[str, set[str]] = {}
@@ -387,7 +389,12 @@ class Agent:
         if self.total_usage is not None:
             self.total_usage.record(usage)
         # 本次模型调用的 token 明细留给 model.complete 的 span，便于事后核缓存命中率
-        self._last_usage_attrs = _usage_attrs(usage)
+        attrs = _usage_attrs(usage)
+        if attrs and self._pending_tools:
+            # 本步读的是这些工具的结果，token 成本按它们归因（通常只有 1 个）
+            attrs["read_tools"] = self._pending_tools[-8:]
+            self._pending_tools.clear()
+        self._last_usage_attrs = attrs
 
     async def _complete(
         self,
@@ -1199,6 +1206,7 @@ class Agent:
         self, tool_name: str, arguments: dict[str, Any], call_id: str, session_id: str,
         use_cache: bool = True, step: int = 0,
     ) -> ToolResult:
+        self._pending_tools.append(tool_name)
         spec = self.registry.get(tool_name)
         if spec is None:
             self.audit.append(session_id, "tool_call", tool=tool_name, ok=False, error="unknown tool")

@@ -410,6 +410,26 @@ def _probe_cache_command(args: argparse.Namespace, cfg: Config) -> int:
     return 0
 
 
+def _cost_command(args: argparse.Namespace, cfg: Config) -> int:
+    """按工具归因 token：依据每次模型调用实际读过的工具，多个时均分并在输出里注明。"""
+    from .core.cost import attribute, load_spans
+
+    since = time.time() - args.hours * 3600 if args.hours else None
+    data = attribute(load_spans(cfg.db_path, since))
+    if not data["calls"]:
+        print("没有带 token 的 model span：先真跑一次任务再来")
+        return 1
+    print(
+        f"模型调用 {data['calls']} 次｜token {data['prompt_tokens'] + data['completion_tokens']:,}"
+        f"（prompt {data['prompt_tokens']:,} / 命中 {data['cached_tokens']:,} / 输出 {data['completion_tokens']:,}）"
+        f"｜命中率 {data['cache_hit_rate'] * 100:.1f}%"
+    )
+    print(f"按工具归因（一次调用读多个工具的 {data['shared_calls']} 次按数量均分）")
+    for row in data["by_tool"][: max(1, args.top)]:
+        print(f"{row['tool']}\t{int(row['tokens']):,} token\t{row['calls']} 次调用")
+    return 0
+
+
 def _usage_command(args: argparse.Namespace, cfg: Config) -> int:
     """累计额度视图：已用 token / 余额，防止总额度被无声耗尽。"""
     quota = max(0, int(args.quota))
@@ -1186,18 +1206,49 @@ async def _autonomy_command(runtime: Runtime, args: argparse.Namespace) -> int:
                 f"{max_tokens if max_tokens else '不限'} token"
             )
             print(f"闸：单轮上限 {cap}")
-            result = await runtime.start_run(task["task"], on_event=_print_event, usage=meter)
+            try:
+                result = await runtime.start_run(task["task"], on_event=_print_event, usage=meter)
+            except Exception as exc:  # noqa: BLE001 - 跑挂了也要留账，不能白烧
+                snap_fail = meter.snapshot()
+                reason = f"本轮异常中止：{type(exc).__name__}: {str(exc)[:200]}"
+                print(f"⚠ {reason}")
+                store.record(
+                    goal["id"], "no_progress", summary=reason,
+                    session_id="", step_id=task.get("step_id"),
+                )
+                print(
+                    f"[实耗·只记录] {snap_fail['calls']} 次调用｜{snap_fail['total_tokens']:,} token｜"
+                    f"命中 {snap_fail['cached_tokens']:,}（{snap_fail['cache_hit_rate'] * 100:.1f}%）"
+                )
+                return 1
             ok = result.get("status") == "completed"
             hit_cap = None if ok else meter.exceeded()
+            claims = None
+            if ok:
+                # 完成判定不能只信模型自称：汇报里列的文件必须真实存在，缺一个就不算完成
+                from .core.artifacts import verify_claims
+
+                claims = verify_claims(
+                    str(result.get("answer") or ""),
+                    [Path.cwd(), Path("/tmp"), Path(runtime.config.workspace)],
+                )
+                if claims["missing"]:
+                    ok = False
+                    print(f"⚠ 汇报里这些产物不存在：{', '.join(claims['missing'])}")
             if hit_cap:
                 print(f"⚠ 已触上限并停下（正常收敛，不计无进展）：{hit_cap}")
                 verdict = "budget_stop"
+            elif ok:
+                verdict = "advanced"
             else:
-                verdict = "advanced" if ok else "no_progress"
+                verdict = "no_progress"
+            summary = str(result.get("answer") or "")[:500]
+            if claims and claims["missing"]:
+                summary = f"产物核验不通过（缺 {len(claims['missing'])} 个：{', '.join(claims['missing'][:4])}）｜" + summary
             updated = store.record(
                 goal["id"],
                 verdict,
-                summary=str(result.get("answer") or "")[:500],
+                summary=summary,
                 session_id=str(result.get("session_id") or ""),
                 step_id=task.get("step_id"),
             )
@@ -1962,6 +2013,9 @@ def main(argv: list[str] | None = None) -> int:
     mcp_serve_parser.add_argument(
         "--port", type=int, default=None, help="http 传输端口，默认 8766"
     )
+    cost_parser = sub.add_parser("cost", help="成本归因：按工具切分 token（实测归因，不是均摊估算）")
+    cost_parser.add_argument("--hours", type=float, default=0, help="只看最近 N 小时，0=全部历史")
+    cost_parser.add_argument("--top", type=int, default=10, help="列前 N 个工具")
     metrics_parser = sub.add_parser("metrics", help="可观测指标：span 汇总 / 慢调用 / 失败数")
     metrics_parser.add_argument("--session", default=None, help="只看指定会话")
     metrics_parser.add_argument("--detail", action="store_true", help="按时间顺序列出该会话全部 span")
@@ -2273,6 +2327,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "probe-cache":
         return _probe_cache_command(args, cfg)
+
+    if args.cmd == "cost":
+        return _cost_command(args, cfg)
 
     if args.cmd == "usage":
         return _usage_command(args, cfg)
