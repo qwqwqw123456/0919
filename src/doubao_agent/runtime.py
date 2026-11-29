@@ -8,7 +8,6 @@ from typing import Any, Callable
 
 from .config import Config, MCPServerConfig
 from .core.agent import Agent
-from .core.budget import DailyBudget, background_budget
 from .core.audit import AuditLog
 from .core.coordinator import Coordinator
 from .core.journal import ToolJournal
@@ -85,7 +84,6 @@ class Runtime:
     trust: TrustStore | None = None
     scopes: Any = None  # 授权范围台账（ScopeStore）
     pending: Any = None  # 挂起任务 + 一次性授权（对话即控制台）
-    budget: Any = None  # 预算账簿（按日记无人值守 token）
     foreground: int = 0  # 正在进行的前台（手动）运行数，cron 遇忙让路
     voice: Any = None
     tree: TreeLedger | None = None
@@ -291,7 +289,6 @@ class Runtime:
             pipeline_only_risk=config.pipeline_only_risk,
             guard_abort_seconds=config.guard_abort_seconds,
             guard_warn_tokens=config.guard_warn_tokens,
-            budget_warn_ratio=config.budget_warn_ratio,
             workspace=str(config.workspace),
         )
         if config.pipeline_enabled:
@@ -324,7 +321,6 @@ class Runtime:
             trust=trust,
             scopes=scopes,
             pending=pending_tasks,
-            budget=DailyBudget(config.db_path),
         )
         if voice_src is not None:
             voice_src.bind_reply(runtime.voice_reply)
@@ -373,8 +369,6 @@ class Runtime:
             self.scopes.close()
         if self.pending is not None:
             self.pending.close()
-        if self.budget is not None:
-            self.budget.close()
 
     async def reload_skills(self) -> int:
         """重新扫描技能目录并热更新工具注册表（新增/删除技能无需重启）。"""
@@ -465,12 +459,6 @@ class Runtime:
                 self.foreground = max(0, self.foreground - 1)
             self._runs.pop(session_id, None)
             self.ingest_tree(session_id)
-        # 每次跑完都记一笔日账（手动跑也记，只是不设闸）：预算要看得见才有意义
-        if self.budget is not None:
-            spent = dict((result or {}).get("usage") or {})
-            self.budget.add(
-                tokens=int(spent.get("total_tokens") or 0), calls=int(spent.get("calls") or 0)
-            )
         return result
 
     def ingest_tree(self, session_id: str) -> dict[str, Any] | None:

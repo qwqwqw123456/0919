@@ -6,7 +6,6 @@ import time
 from pathlib import Path
 
 from doubao_agent.core.agent import _compact
-from doubao_agent.core.budget import DailyBudget, background_budget
 from doubao_agent.core.forge import coverage_gate
 from doubao_agent.core.permissions import PermissionPolicy
 from doubao_agent.core.scheduler import ScheduleStore
@@ -16,34 +15,6 @@ from doubao_agent.types import Risk, ToolCall, ToolSpec
 
 def _spec(name: str = "toolbox.run") -> ToolSpec:
     return ToolSpec(name=name, description="", risk=Risk.READ)
-
-
-def test_daily_budget_accumulates_and_blocks() -> None:
-    store = DailyBudget(Path("/tmp") / f"budget-{time.time()}.db")
-    assert store.today()["tokens"] == 0
-    store.add(tokens=1200, calls=3)
-    store.add(tokens=800, calls=2)
-    day = store.today()
-    assert day["tokens"] == 2000 and day["calls"] == 5
-    assert store.remaining(5000) == 3000
-    assert store.remaining(0) is None
-
-
-def test_background_budget_uses_smaller_cap_and_blocks_when_dry() -> None:
-    store = DailyBudget(Path("/tmp") / f"budget2-{time.time()}.db")
-    cfg = type("C", (), {"background_token_budget": 600_000, "daily_token_budget": 3_000_000,
-                         "background_max_calls": 40})()
-    plan = background_budget(cfg, store)
-    assert plan["blocked"] is False and plan["max_tokens"] == 600_000 and plan["max_calls"] == 40
-
-    store.add(tokens=2_500_000)
-    plan = background_budget(cfg, store)
-    # 单轮上限和当天余额取小：余额只剩 50 万，这一轮就只给 50 万
-    assert plan["max_tokens"] == 500_000
-
-    store.add(tokens=600_000)
-    plan = background_budget(cfg, store)
-    assert plan["blocked"] is True and "额度已用完" in plan["reason"]
 
 
 def test_scheduler_catch_up_records_misses_and_does_not_replay_forever() -> None:
@@ -152,12 +123,3 @@ def test_destructive_preflight_blocks_root_and_backs_up_single_file(tmp_path: Pa
     assert outside["blocked"] is True and "工作区与家目录之外" in outside["reason"]
 
 
-def test_budget_defaults_are_unlimited_and_never_block() -> None:
-    """默认口径：0 = 不限。记了多少 token 都不该被拦、被跳过。"""
-    store = DailyBudget(Path("/tmp") / f"budget3-{time.time()}.db")
-    cfg = type("C", (), {"background_token_budget": 0, "daily_token_budget": 0,
-                         "background_max_calls": 0})()
-    store.add(tokens=10_000_000, calls=200)
-    plan = background_budget(cfg, store)
-    assert plan["blocked"] is False
-    assert plan["max_tokens"] == 0 and plan["max_calls"] == 0

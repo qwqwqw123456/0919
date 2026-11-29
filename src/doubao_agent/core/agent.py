@@ -328,7 +328,6 @@ class Agent:
         pipeline_only_risk: bool = True,
         guard_abort_seconds: float = 1800.0,
         guard_warn_tokens: int = 500_000,
-        budget_warn_ratio: float = 0.8,
         workspace: str = "",
     ) -> None:
         self.registry = registry
@@ -342,9 +341,6 @@ class Agent:
         self.pipeline_only_risk = bool(pipeline_only_risk)
         self.guard_abort_seconds = float(guard_abort_seconds)
         self.guard_warn_tokens = int(guard_warn_tokens)
-        # 预算到线前的提醒比例（到比例只喊一声，不拦；到 100% 才停在检查点等续跑）
-        self.budget_warn_ratio = float(budget_warn_ratio)
-        self._budget_warned = False
         # 删除兜底要知道「工作区在哪」：相对路径一律按它解析，回收站也落它下面
         self.workspace = Path(workspace).expanduser() if workspace else Path.cwd()
         self._started_at = 0.0
@@ -406,29 +402,6 @@ class Agent:
             attrs["read_tools"] = self._pending_tools[-8:]
             self._pending_tools.clear()
         self._last_usage_attrs = attrs
-        self._warn_budget()
-
-    def budget_stop_answer(self, session_id: str, reason: str) -> str:
-        """预算到线统一口径：不是失败，是停在检查点等人接上。"""
-        return (
-            f"{reason}。进度已存检查点，回一句「继续」就能从这里接着跑"
-            f"（doubao-agent resume {session_id}）"
-        )
-
-    def _warn_budget(self) -> None:
-        """到单轮预算的告警线时喊一声；只喊一次，不打断，也不改结论。"""
-        cap = int(self.usage.max_tokens or 0)
-        if not cap or self._budget_warned:
-            return
-        total = self.usage.prompt_tokens + self.usage.completion_tokens
-        if total >= cap * max(0.0, min(1.0, self.budget_warn_ratio)):
-            self._budget_warned = True
-            stage = "已过上限" if total >= cap else "接近上限"
-            print(
-                f"[budget] 本轮已用 {total}/{cap} token（{total / cap:.0%}），{stage}："
-                "下一步会停在检查点，回复继续即可接着跑",
-                file=sys.stderr,
-            )
 
     async def _complete(
         self,

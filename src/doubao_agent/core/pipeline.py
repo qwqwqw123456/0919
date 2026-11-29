@@ -231,13 +231,8 @@ class Pipeline:
                     task, session_id, goal, outputs, "cancelled", "任务已被取消", steps_run, None, on_event
                 )
             if agent.usage.exceeded():
-                # 到线同样先落检查点，再给续跑指令：流水线里也不能把人丢在半路
-                agent.sessions.save_checkpoint(
-                    session_id, steps_run, {"task": task, "budget_stop": True}
-                )
                 return await self._finish(
-                    task, session_id, goal, outputs, "incomplete",
-                    agent.budget_stop_answer(session_id, agent.usage.exceeded() or ""), steps_run, None, on_event,
+                    task, session_id, goal, outputs, "incomplete", agent.usage.exceeded() or "", steps_run, None, on_event
                 )
             if self.deadline_seconds > 0 and time.monotonic() - started > self.deadline_seconds:
                 return await self._finish(

@@ -1300,24 +1300,8 @@ async def _autonomy_command(runtime: Runtime, args: argparse.Namespace) -> int:
                 print("（预演完成：加 --execute 才真跑，会消耗模型预算）")
                 return 0
             cfg = runtime.config
-            # 无人值守按「单轮上限 + 当日余额」走，超了不硬跑：跳过并留一句原因
-            from .core.budget import background_budget
-
-            ledger = getattr(runtime, "budget", None)
-            plan = background_budget(cfg, ledger)
-            if plan["blocked"] and getattr(args, "max_calls", None) is None:
-                print(f"（本轮跳过：{plan['reason']}；想现在硬跑就加 --max-tokens）")
-                return 0
-            max_calls = (
-                cfg.autonomy_max_calls or plan["max_calls"]
-                if getattr(args, "max_calls", None) is None
-                else args.max_calls
-            )
-            max_tokens = (
-                cfg.autonomy_max_tokens or plan["max_tokens"]
-                if getattr(args, "max_tokens", None) is None
-                else args.max_tokens
-            )
+            max_calls = cfg.autonomy_max_calls if getattr(args, "max_calls", None) is None else args.max_calls
+            max_tokens = cfg.autonomy_max_tokens if getattr(args, "max_tokens", None) is None else args.max_tokens
             meter = UsageMeter(max_calls=max_calls, max_tokens=max_tokens)
             cap = (
                 f"{max_calls if max_calls else '不限'} 次 / "
@@ -1353,9 +1337,6 @@ async def _autonomy_command(runtime: Runtime, args: argparse.Namespace) -> int:
                 if claims["missing"]:
                     ok = False
                     print(f"⚠ 汇报里这些产物不存在：{', '.join(claims['missing'])}")
-            if ledger is not None:
-                snap = meter.snapshot()
-                ledger.add(tokens=int(snap["total_tokens"]), calls=int(snap["calls"]))
             if hit_cap:
                 print(f"⚠ 已触上限并停下（正常收敛，不计无进展）：{hit_cap}")
                 sid = str(result.get("session_id") or "")

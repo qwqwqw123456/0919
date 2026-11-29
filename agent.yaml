@@ -48,11 +48,6 @@ max_tokens: 0
 autonomy_max_calls: 0
 autonomy_slim_tools: true   # 自主推进只带本地工具，不接宿主 MCP（实测每步省 2,582 token（8,464→5,882），代价是拿不到宿主能力）
 autonomy_max_tokens: 0
-# 预算：默认全不限（0=不限）。只保留记账 + 80% 提醒 + 到线存检查点可续，不拦你
-background_max_calls: 0
-background_token_budget: 0
-daily_token_budget: 0
-budget_warn_ratio: 0.8
 repair_rounds: 1
 tool_retries: 1
 tool_rate_limits: {}

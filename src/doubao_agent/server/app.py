@@ -13,14 +13,12 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from ..config import Config
-from ..core.budget import background_budget
 from ..core.netpolicy import PRESETS, PolicyError
 from ..core.approval import ApprovalStore
 from ..core.a2a import A2AHandler
 from ..core.watcher import _run_watcher
 from ..runtime import Runtime
 from ..voice.ws import handle_voice_ws
-from ..core.usage import UsageMeter
 from ..types import ToolSpec
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -128,42 +126,11 @@ async def _run_scheduler(runtime: Runtime, bus: EventBus) -> None:
             inflight.discard(schedule_id)
             return
         async with semaphore:
-            store = getattr(runtime, "budget", None)
-            plan = background_budget(runtime.config, store)
-            if plan["blocked"]:
-                # 额度用完不硬跑：记一笔 skip 说清楚，下一轮（通常是第二天）自动恢复
-                bus.publish(
-                    {
-                        "type": "schedule_skipped",
-                        "id": schedule_id,
-                        "name": schedule["name"],
-                        "reason": plan["reason"],
-                    }
-                )
-                print(f"[budget] {schedule['name']} skipped: {plan['reason']}", flush=True)
-                runtime.scheduler.mark_ran(schedule_id)
-                inflight.discard(schedule_id)
-                return
-            meter = UsageMeter(max_calls=plan["max_calls"], max_tokens=plan["max_tokens"])
             try:
                 bus.publish(
                     {"type": "schedule_start", "id": schedule_id, "name": schedule["name"]}
                 )
-                result = await runtime.start_run(
-                    task or schedule["task"], usage=meter, foreground=False
-                )
-                # 日账统一由 runtime.start_run 记，这里只判是否到线
-                spent = dict(result.get("usage") or {})
-                if spent.get("max_tokens") and spent["total_tokens"] >= spent["max_tokens"] * 0.999:
-                    bus.publish(
-                        {
-                            "type": "schedule_budget_stop",
-                            "id": schedule_id,
-                            "name": schedule["name"],
-                            "session": result.get("session_id"),
-                            "tokens": spent["total_tokens"],
-                        }
-                    )
+                await runtime.start_run(task or schedule["task"], foreground=False)
             except Exception:  # noqa: BLE001 - one schedule must not kill the loop
                 pass
             finally:
