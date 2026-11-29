@@ -9,7 +9,7 @@ from typing import Any, Awaitable, Callable
 
 from ..utils import senior_markers
 from ..types import Risk, ToolCall, ToolSpec
-from .scope import ACTIVE_TAGS, TIER_OPEN, extract_targets, is_active_tool, looks_offensive
+from .scope import TIER_AUTHORIZED, extract_targets, is_active_tool, is_exploit_call, looks_offensive
 from .trust import scope_of
 
 Approver = Callable[[ToolSpec, ToolCall, str], Awaitable[bool]]
@@ -194,8 +194,12 @@ class PermissionPolicy:
                 f"scope: 目标 {', '.join(outside[:3])} 不在 #{current.id}（{current.label}）的授权范围内"
                 f"（本步已拒，其余步骤继续）",
             )
-        if current.tier == TIER_OPEN and ({str(t).lower() for t in (spec.tags or ())} & ACTIVE_TAGS):
-            return Decision(False, False, "scope: open 档只允许被动侦察，主动发包请换 authorized 档")
+        if current.tier != TIER_AUTHORIZED and is_exploit_call(spec, args):
+            return Decision(
+                False, False,
+                "scope: 利用类动作（sqlmap/爆破/反弹/凭证窃取）不在侦察档内，"
+                "要做就签 authorized 并给目标清单",
+            )
         return None
 
     async def authorize(self, spec: ToolSpec, call: ToolCall) -> Decision:

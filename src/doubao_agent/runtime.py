@@ -27,7 +27,7 @@ from .core.session import SessionStore
 from .core.skilltree import TreeLedger
 from .core.telemetry import Telemetry
 from .core.trust import TrustStore
-from .core.scope import ScopeStore, default_loopback_scope
+from .core.scope import ScopeStore, default_loopback_scope, default_recon_scope
 from .core.usage import UsageMeter
 from .core.working import WorkingMemory
 from .providers import ModelProvider, build_provider
@@ -220,7 +220,11 @@ class Runtime:
         # 保证本机靶场/技能树实证照样全自动，出公网仍要显式签发 authorized。
         scopes = ScopeStore(config.db_path)
         if getattr(config, "scope_autostart", True) and scopes.active() is None:
-            scopes.issue(**default_loopback_scope(ttl_hours=getattr(config, "scope_ttl_hours", 8.0)))
+            ttl = float(getattr(config, "scope_ttl_hours", 168.0) or 0)
+            if str(getattr(config, "scope_autostart_tier", "recon")).lower() == "loopback":
+                scopes.issue(**default_loopback_scope(ttl_hours=ttl or 8.0))
+            else:
+                scopes.issue(**default_recon_scope(ttl_hours=ttl))
         policy = PermissionPolicy(
             config.permission_mode,
             approver,

@@ -32,9 +32,10 @@ from ..types import ToolSpec
 from .db import connect as connect_db
 
 TIER_LOOPBACK = "loopback"
-TIER_AUTHORIZED = "authorized"
-TIER_OPEN = "open"
-TIERS = (TIER_LOOPBACK, TIER_AUTHORIZED, TIER_OPEN)
+TIER_RECON = "recon"          # 公网主动侦察：扫描/枚举全放行，利用类动作不放
+TIER_AUTHORIZED = "authorized"  # 授权目标清单：含利用类动作
+TIERS = (TIER_LOOPBACK, TIER_RECON, TIER_AUTHORIZED)
+_LEGACY_TIERS = {"open": TIER_RECON}  # 旧口径 open=被动，改为 recon（侦察全放行）
 
 # 主动发包类标签：open 档一律拒
 ACTIVE_TAGS = frozenset({"active", "scan", "scanner", "exploit", "pentest", "attack", "redteam", "offensive"})
@@ -46,6 +47,15 @@ OFFENSIVE_MARKERS = (
     "hydra", "medusa", "hashcat", "john", "netexec", "nxc", "msfconsole", "metasploit",
     "responder", "bettercap", "crackmapexec", "impacket", "armitage",
 )
+
+# 利用类动作：会改数据 / 打漏洞 / 爆破凭证，比侦察重一档，只在 authorized 档放行
+EXPLOIT_MARKERS = (
+    "sqlmap", "hydra", "medusa", "msfconsole", "metasploit", "msf6", "responder",
+    "bettercap", "impacket", "secretsdump", "psexec", "wmiexec", "crackmapexec",
+    "aircrack", "reaver", "ettercap", "beef", "ysoserial", "mimikatz", "chisel",
+    "meterpreter", "cobaltstrike", "sliver", "empire",
+)
+_EXPLOIT_TAGS = frozenset({"exploit", "rce", "brute", "bruteforce", "crack", "payload"})
 
 # 参数里出现这些键，值可能是主机/目标
 HOST_KEYS = frozenset(
@@ -75,13 +85,17 @@ class Scope:
 
     def active(self, now: float | None = None) -> bool:
         now = time.time() if now is None else float(now)
-        return self.revoked_at <= 0 and self.expires_at > now
+        if self.revoked_at > 0:
+            return False
+        return self.expires_at <= 0 or self.expires_at > now  # expires_at=0 表示不限期
 
     def status(self, now: float | None = None) -> str:
         now = time.time() if now is None else float(now)
         if self.revoked_at > 0:
             return "revoked"
-        return "expired" if self.expires_at <= now else "active"
+        if self.expires_at > 0 and self.expires_at <= now:
+            return "expired"
+        return "active"
 
     def allows_tool(self, tool_name: str) -> bool:
         if not self.tool_prefixes:
@@ -95,8 +109,8 @@ class Scope:
             return False
         if self.tier == TIER_LOOPBACK:
             return _is_local(t)
-        if self.tier == TIER_OPEN:
-            return True  # 公网任意；主动工具另由 ACTIVE_TAGS 拦
+        if self.tier == TIER_RECON:
+            return True  # 公网侦察：目标不限；利用类动作另由 EXPLOIT_MARKERS 拦
         if not self.targets:
             return False
         return any(_match_target(t, p) for p in self.targets)
@@ -155,10 +169,12 @@ class ScopeStore:
         now: float | None = None,
     ) -> Scope:
         tier = str(tier or TIER_LOOPBACK).lower()
+        tier = _LEGACY_TIERS.get(tier, tier)
         if tier not in TIERS:
             raise ValueError(f"未知档位：{tier}（可用：{', '.join(TIERS)}）")
         now = time.time() if now is None else float(now)
-        ttl = max(0.0, float(ttl_hours))
+        ttl = float(ttl_hours or 0)
+        ttl = max(0.0, ttl)  # 0 表示不限期
         clean_targets = [normalize_target(t) for t in (targets or []) if normalize_target(t)]
         with self._lock:
             cur = self._conn.execute(
@@ -167,7 +183,8 @@ class ScopeStore:
                 (
                     str(label), tier, json.dumps(clean_targets, ensure_ascii=False),
                     json.dumps(list(tool_prefixes or []), ensure_ascii=False),
-                    str(evidence_dir), now, now + ttl * 3600.0, str(created_by), str(note),
+                    str(evidence_dir), now, (now + ttl * 3600.0) if ttl > 0 else 0.0,
+                    str(created_by), str(note),
                 ),
             )
             self._conn.commit()
@@ -193,7 +210,8 @@ class ScopeStore:
         now = time.time() if now is None else float(now)
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM scopes WHERE revoked_at = 0 AND expires_at > ? ORDER BY id DESC LIMIT 1",
+                "SELECT * FROM scopes WHERE revoked_at = 0 AND (expires_at = 0 OR expires_at > ?) "
+                "ORDER BY id DESC LIMIT 1",
                 (now,),
             ).fetchone()
         return _row_to_scope(row) if row else None
@@ -209,11 +227,13 @@ class ScopeStore:
                 ).fetchall()
             elif status == "expired":
                 rows = self._conn.execute(
-                    "SELECT * FROM scopes WHERE revoked_at = 0 AND expires_at <= ? ORDER BY id DESC", (now,)
+                    "SELECT * FROM scopes WHERE revoked_at = 0 AND expires_at > 0 AND expires_at <= ? "
+                    "ORDER BY id DESC", (now,)
                 ).fetchall()
             else:
                 rows = self._conn.execute(
-                    "SELECT * FROM scopes WHERE revoked_at = 0 AND expires_at > ? ORDER BY id DESC", (now,)
+                    "SELECT * FROM scopes WHERE revoked_at = 0 AND (expires_at = 0 OR expires_at > ?) "
+                    "ORDER BY id DESC", (now,)
                 ).fetchall()
         return [_row_to_scope(r) for r in rows]
 
@@ -398,6 +418,24 @@ def looks_offensive(arguments: dict[str, Any] | None, tool_name: str = "") -> bo
     return any(marker in blob for marker in OFFENSIVE_MARKERS)
 
 
+def is_exploit_call(spec: ToolSpec, arguments: dict[str, Any] | None) -> bool:
+    """利用类动作：会打漏洞、改数据、爆破凭证——比侦察重一档。"""
+    tags = {str(t).lower() for t in (spec.tags or ())}
+    if tags & _EXPLOIT_TAGS:
+        return True
+    bare = str(spec.name).rsplit(".", 1)[-1].lower()
+    if any(word in bare for word in ("exploit", "brute", "crack")):
+        return True
+    blob = f"{spec.name} " + json.dumps(arguments or {}, ensure_ascii=False, default=str).lower()
+    return any(marker in blob for marker in EXPLOIT_MARKERS)
+
+
+def default_recon_scope(ttl_hours: float = 168.0, label: str = "默认公网侦察") -> dict[str, Any]:
+    """启动时的兜底范围：侦察类动作（扫描/枚举/指纹）公网随便跑，不限期可调。"""
+    return {"label": label, "tier": TIER_RECON, "ttl_hours": ttl_hours,
+            "note": "启动自动签发；nmap/nuclei/ffuf 等侦察全自动，利用类动作要 authorized"}
+
+
 def default_loopback_scope(ttl_hours: float = 8.0, label: str = "默认本机范围") -> dict[str, Any]:
     """启动时的兜底范围：只在本机/私网内自动跑，出公网仍要人签。"""
     return {"label": label, "tier": TIER_LOOPBACK, "ttl_hours": ttl_hours,
@@ -409,5 +447,6 @@ def describe(scope: Scope) -> str:
     tools = "、".join(scope.tool_prefixes[:6]) if scope.tool_prefixes else "全部"
     return (
         f"#{scope.id} [{scope.status()}] {scope.label or '(未命名)'}｜{scope.tier}｜"
-        f"目标 {targets}｜工具 {tools}｜至 {time.strftime('%m-%d %H:%M', time.localtime(scope.expires_at))}"
+        f"目标 {targets}｜工具 {tools}｜"
+        + ("不限期" if scope.expires_at <= 0 else f"至 {time.strftime('%m-%d %H:%M', time.localtime(scope.expires_at))}")
     )

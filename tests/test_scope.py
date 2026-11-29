@@ -109,11 +109,26 @@ def test_authorized_empty_targets_denies_everything(tmp_path):
     store.close()
 
 
-def test_open_tier_allows_any_target(tmp_path):
+def test_recon_tier_allows_any_target(tmp_path):
     store = _store(tmp_path)
-    scope = store.issue(tier="open")
+    scope = store.issue(tier="recon")
     assert scope.allows_target("8.8.8.8")
     assert scope.allows_target("any.example.com")
+    store.close()
+
+
+def test_open_is_alias_of_recon(tmp_path):
+    store = _store(tmp_path)
+    scope = store.issue(tier="open")  # 旧口径兼容
+    assert scope.tier == "recon"
+    store.close()
+
+
+def test_ttl_zero_means_no_expiry(tmp_path):
+    store = _store(tmp_path)
+    scope = store.issue(tier="recon", ttl_hours=0)
+    assert scope.expires_at == 0
+    assert store.active(now=10_000_000.0) is not None
     store.close()
 
 
@@ -210,13 +225,30 @@ def test_authorized_scope_allows_listed_target(tmp_path):
     assert decision.allowed is True
 
 
-def test_open_tier_denies_active_tool(tmp_path):
-    policy = _policy(tmp_path, tier="open")
+def test_recon_tier_allows_external_scan(tmp_path):
+    """公网侦察默认全自动：这是用户要的「主动侦查自由」。"""
+    policy = _policy(tmp_path, tier="recon")
     decision = asyncio.run(
-        policy.authorize(_scan_spec(), ToolCall("toolbox.scan", {"args": ["8.8.8.8"]}))
+        policy.authorize(_scan_spec(), ToolCall("toolbox.scan", {"args": ["-sV", "8.8.8.8"]}))
+    )
+    assert decision.allowed is True
+
+
+def test_recon_tier_denies_exploit_call(tmp_path):
+    policy = _policy(tmp_path, tier="recon")
+    decision = asyncio.run(
+        policy.authorize(_scan_spec(), ToolCall("toolbox.scan", {"name": "sqlmap", "args": ["--dump", "8.8.8.8"]}))
     )
     assert decision.allowed is False
-    assert "被动侦察" in decision.reason
+    assert "利用类动作" in decision.reason
+
+
+def test_authorized_tier_allows_exploit_on_listed_target(tmp_path):
+    policy = _policy(tmp_path, tier="authorized", targets=["203.0.113.0/24"])
+    decision = asyncio.run(
+        policy.authorize(_scan_spec(), ToolCall("toolbox.scan", {"name": "sqlmap", "args": ["203.0.113.5"]}))
+    )
+    assert decision.allowed is True
 
 
 def test_shell_with_offensive_marker_is_gated(tmp_path):

@@ -108,7 +108,9 @@ def _scope_command(cfg: Config, args: argparse.Namespace) -> int:
             )
             print(f"已签发 {describe(scope)}")
             if scope.tier == "loopback":
-                print("  只放本机与私网；要打授权外部目标：scope issue --tier authorized --targets 域名或IP")
+                print("  只放本机与私网；公网侦察改 --tier recon，利用类动作改 --tier authorized --targets ...")
+            elif scope.tier == "recon":
+                print("  侦察类（nmap/nuclei/ffuf/指纹枚举）公网随便跑；sqlmap/爆破/凭证窃取要 --tier authorized")
             return 0
 
         if args.action == "list":
@@ -2266,10 +2268,13 @@ def main(argv: list[str] | None = None) -> int:
     scope_parser.add_argument("action", choices=["issue", "list", "show", "revoke"])
     scope_parser.add_argument("scope_id", nargs="?", type=int, default=None, help="范围 ID")
     scope_parser.add_argument("--label", default="", help="issue：名字（如 某客户外网评估）")
-    scope_parser.add_argument("--tier", choices=["loopback", "authorized", "open"], default="loopback")
+    scope_parser.add_argument(
+        "--tier", choices=["loopback", "recon", "authorized"], default="recon",
+        help="loopback=只本机私网；recon=公网侦察全放行（默认）；authorized=含利用类动作，须给目标清单",
+    )
     scope_parser.add_argument("--targets", nargs="*", default=None, help="目标：域名 / IP / CIDR，空格或逗号分隔")
     scope_parser.add_argument("--tools", nargs="*", default=None, help="限定工具名或前缀（如 toolbox.scan），空=全部")
-    scope_parser.add_argument("--ttl", type=float, default=8.0, help="有效期小时，默认 8")
+    scope_parser.add_argument("--ttl", type=float, default=168.0, help="有效期小时，默认 168；0=不限期")
     scope_parser.add_argument("--evidence", default="", help="证据目录")
     scope_parser.add_argument("--note", default="", help="备注")
     scope_parser.add_argument("--status", default="active", help="list：active/expired/revoked/all")
