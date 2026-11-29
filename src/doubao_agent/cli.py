@@ -24,6 +24,7 @@ from .core.intake import explain as explain_intake, parse_task
 from .core.memory import KINDS as MEMORY_KINDS
 from .core.outbound import redact
 from .core.profile import ProfileStore
+from .core.autonomy import GoalStore
 from .mcp_server import serve, serve_http
 from .runtime import Runtime
 from .skills import SkillManager
@@ -780,6 +781,159 @@ def _profile_command(runtime: Runtime, args: argparse.Namespace) -> int:
         store.close()
 
 
+async def _autonomy_command(runtime: Runtime, args: argparse.Namespace) -> int:
+    store = GoalStore(runtime.config.db_path)
+    try:
+        if args.action == "add":
+            if not args.args:
+                print("用法: autonomy add <目标标题> [--detail 说明] [--priority 1~5]", file=sys.stderr)
+                return 2
+            goal = store.add(
+                " ".join(args.args),
+                detail=args.detail,
+                priority=args.priority,
+                source=args.source or "user",
+            )
+            print(f"目标 #{goal['id']} 已登记：{goal['title']}（优先级 {goal['priority']}）")
+            return 0
+
+        if args.action == "list":
+            rows = store.list(args.status)
+            if not rows:
+                print("这个状态下没有目标")
+                return 0
+            for row in rows:
+                print(
+                    f"#{row['id']}\t{row['status']}\tP{row['priority']}\t进度 {row['progress']}%\t"
+                    f"停滞 {row['stall_count']}\t{row['title']}"
+                )
+            return 0
+
+        if args.action == "get":
+            goal_id = _need_int(args, "autonomy get <目标ID>")
+            if goal_id is None:
+                return 2
+            goal = store.get(goal_id)
+            if not goal:
+                print("没有这个目标", file=sys.stderr)
+                return 1
+            print(
+                f"#{goal['id']} {goal['title']}\n  状态={goal['status']} 优先级={goal['priority']} "
+                f"进度={goal['progress']}% 停滞={goal['stall_count']}\n"
+                f"  说明={goal['detail'] or '（空）'}\n  来源={goal['source']} 更新={_fmt_time(goal['updated_at'])}"
+            )
+            for step in store.steps(goal_id):
+                print(f"  步骤 {step['seq']} [{step['status']}] {step['objective']}")
+            return 0
+
+        if args.action == "step":
+            if len(args.args) < 2:
+                print("用法: autonomy step <目标ID> <步骤目标> [--acceptance 验收标准]", file=sys.stderr)
+                return 2
+            goal_id = _need_int(args, "autonomy step <目标ID> <步骤目标>")
+            if goal_id is None:
+                return 2
+            step = store.add_step(goal_id, " ".join(args.args[1:]), acceptance=args.acceptance)
+            print(f"目标 #{goal_id} 新增步骤 {step['seq']}：{step['objective']}")
+            return 0
+
+        if args.action == "tick":
+            plan = store.plan()
+            if not plan:
+                print("没有可推进的目标：active 为空或全部卡住/已完成")
+                return 0
+            goal, task = plan["goal"], plan["task"]
+            print(
+                f"今日推进：#{goal['id']} {goal['title']}（P{goal['priority']}，进度 {goal['progress']}%）\n"
+                f"下一步：{task['task']}"
+            )
+            if not args.execute:
+                print("（预演完成：加 --execute 才真跑，会消耗模型预算）")
+                return 0
+            result = await runtime.start_run(task["task"], on_event=_print_event)
+            ok = result.get("status") == "completed"
+            verdict = "advanced" if ok else "no_progress"
+            updated = store.record(
+                goal["id"],
+                verdict,
+                summary=str(result.get("answer") or "")[:500],
+                session_id=str(result.get("session_id") or ""),
+                step_id=task.get("step_id"),
+            )
+            print(
+                f"\n[自主推进] {verdict}｜会话 {result.get('session_id')}｜状态 {result.get('status')}｜"
+                f"目标现在 {updated['status']}，进度 {updated['progress']}%"
+            )
+            return 0 if ok else 1
+
+        if args.action == "record":
+            if not args.args:
+                print("用法: autonomy record <目标ID> --verdict advanced|no_progress|failed|done [--summary 说明]", file=sys.stderr)
+                return 2
+            goal_id = _need_int(args, "autonomy record <目标ID>")
+            if goal_id is None:
+                return 2
+            updated = store.record(goal_id, args.verdict, summary=args.summary, session_id=args.session or "")
+            print(f"目标 #{goal_id} 已回写：{updated['status']}，进度 {updated['progress']}%，停滞 {updated['stall_count']}")
+            if updated["status"] == "blocked":
+                print("已卡住：连续无进展，等你恢复或重新拆解，不再自动硬跑")
+            return 0
+
+        if args.action == "gaps":
+            rows = store.gaps("all" if args.status == "all" else "open")
+            if not rows:
+                print("没有待修的能力缺口")
+                return 0
+            for row in rows:
+                print(f"缺口 #{row['id']}\t{row['status']}\t{_fmt_time(row['created_at'])}\t{row['symptom']}")
+            return 0
+
+        if args.action == "resolve":
+            gap_id = _need_int(args, "autonomy resolve <缺口ID>")
+            if gap_id is None:
+                return 2
+            print("已标记修复" if store.resolve_gap(gap_id) else "没有这个缺口")
+            return 0
+
+        if args.action == "status":
+            status = store.status()
+            print(
+                f"目标：{status['goals'] or '无'}｜待修缺口：{status['open_gaps']}｜"
+                f"24h 推进次数：{status['runs_24h']}"
+            )
+            print(f"下一个：{status['next']['task']['task'] if status['next'] else '无'}")
+            return 0
+
+        if args.action in ("drop", "pause", "resume"):
+            goal_id = _need_int(args, f"autonomy {args.action} <目标ID>")
+            if goal_id is None:
+                return 2
+            if args.action == "drop":
+                ok = store.drop(goal_id)
+                print("已丢弃目标" if ok else "没有这个目标")
+                return 0 if ok else 1
+            new_status = "paused" if args.action == "pause" else "active"
+            store.update(goal_id, status=new_status)
+            print(f"目标 #{goal_id} 已 {new_status}")
+            return 0
+
+        print(f"未知动作: {args.action}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+
+
+def _need_int(args: argparse.Namespace, usage: str) -> int | None:
+    if not args.args:
+        print(f"用法: {usage}", file=sys.stderr)
+        return None
+    try:
+        return int(args.args[0])
+    except ValueError:
+        print(f"用法: {usage}（ID 必须是数字）", file=sys.stderr)
+        return None
+
+
 def _notify_command(runtime: Runtime, args: argparse.Namespace) -> int:
     text = " ".join(args.text).strip()
     if not text:
@@ -1287,6 +1441,9 @@ async def _run_cli(args: argparse.Namespace, cfg: Config) -> int:
         if args.cmd == "profile":
             return _profile_command(runtime, args)
 
+        if args.cmd == "autonomy":
+            return await _autonomy_command(runtime, args)
+
         if args.cmd == "notify":
             return _notify_command(runtime, args)
 
@@ -1506,6 +1663,23 @@ def main(argv: list[str] | None = None) -> int:
     profile_parser.add_argument("--source", default="user", help="来源：user / 推断 / 导入")
     profile_parser.add_argument("--confidence", type=float, default=1.0, help="置信 0~1")
     profile_parser.add_argument("--note", default="", help="备注")
+
+    autonomy_parser = sub.add_parser("autonomy", help="自主目标层：目标 / 步骤 / 每日推进 / 能力缺口")
+    autonomy_parser.add_argument(
+        "action",
+        choices=["add", "list", "get", "step", "tick", "record", "gaps", "resolve", "status", "drop", "pause", "resume"],
+        help="add/list/get/step/tick（默认预演）/record/gaps/resolve/status/drop/pause/resume",
+    )
+    autonomy_parser.add_argument("args", nargs="*", default=[], help="目标ID或标题；step 时为 目标ID 步骤目标")
+    autonomy_parser.add_argument("--detail", default="", help="add：目标说明")
+    autonomy_parser.add_argument("--priority", type=int, default=3, help="1~5，越大越优先")
+    autonomy_parser.add_argument("--source", default="user", help="来源：user / system")
+    autonomy_parser.add_argument("--status", default="active", help="list/gaps 的状态过滤，all 为全部")
+    autonomy_parser.add_argument("--acceptance", default="", help="step：可判真假的验收标准")
+    autonomy_parser.add_argument("--verdict", choices=["advanced", "no_progress", "failed", "done"], default="advanced")
+    autonomy_parser.add_argument("--summary", default="", help="record：本轮结果摘要")
+    autonomy_parser.add_argument("--session", default="", help="record：关联会话 ID")
+    autonomy_parser.add_argument("--execute", action="store_true", help="tick：真跑任务（默认只出任务不执行）")
 
     notify_parser = sub.add_parser("notify", help="出站通道：把一条消息推给用户")
     notify_parser.add_argument("text", nargs="*", default=[])

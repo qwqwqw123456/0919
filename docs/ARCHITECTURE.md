@@ -74,6 +74,7 @@ src/doubao_agent/
 │   ├── intake.py       # 人话入口：一句话 → 任务卡（对象/条件/频率/到期/动作/确认级）
 │   ├── outbound.py     # 出站通道：脱敏 → 去重 → 日上限 → console/飞书/SMTP
 │   ├── profile.py      # 关于你：键值画像 + 变更历史（来源/置信/可停用）
+│   ├── autonomy.py     # 自主目标层：目标台账 / 每日推进 / 停滞阻断 / 能力缺口
 │   ├── secrets.py      # 凭据兜底：env → vault-file → keyring → vault-cmd → 加密库
 │   ├── db.py           # SQLite 统一入口：WAL + busy_timeout + synchronous
 │   ├── multimodal.py   # 附件入口：图片/视频抽帧+字幕/音频转写稿/截屏/OCR
