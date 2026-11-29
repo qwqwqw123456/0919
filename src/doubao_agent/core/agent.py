@@ -689,6 +689,10 @@ class Agent:
         result = await self._selfcheck(task, result, on_event)
 
         if result.get("status") != "completed":
+            if self.usage.exceeded():
+                # 预算已触顶：不再升级流水线，否则等于绕过闸继续花钱
+                self._route["reason"] += "；已触预算上限，跳过流水线升级"
+                return self._with_route(result, task, bool(images))
             self._route["escalated"] = True
             self._route["reason"] += "；单循环未完成，升级流水线"
             piped = await self.pipeline.run(task, result.get("session_id"), on_event)

@@ -198,6 +198,10 @@ class Pipeline:
         """返回结果字典；拆解失败返回 None，让调用方回落到常规则循环。"""
         agent = self.agent
         started = time.monotonic()
+        meter = getattr(agent, "usage", None)
+        if meter is not None and meter.exceeded():
+            # 预算已触顶：流水线不再起手，避免绕过单次运行的闸继续消耗
+            return None
         plan = await self._plan(task, session_id)
         if plan is None or not plan.get("steps"):
             return None
