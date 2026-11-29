@@ -68,7 +68,7 @@
 
 | # | 原先问题 | 改法 | 证据 |
 | --- | --- | --- | --- |
-| ① 预算 | `max_tokens=0` 等于没有闸；只有 `guard.warn_tokens` 告警；失控时是「重试 × 超时 × 步数」三重叠加，唯一收尾是 `incomplete` | 新增 `core/budget.py`：`DailyBudget` 按自然日记 token/调用；`background_budget()` 取「单轮上限 ∩ 当日余额」。**只卡无人值守**（cron / 自主推进），手动跑不设死闸只记账；80% 先喊一声，到线存检查点停下，答案里直接给 `resume <session_id>` 续跑指令；当日额度用完 → 后台跳过并留 `schedule_skipped`，次日自动恢复 | `tests/test_ops_hardening.py`（预算累计/取小/干涸阻断）+ 全量 511 passed；`agent.yaml` 已写 `background_max_calls=40 / background_token_budget=600000 / daily_token_budget=3000000 / budget_warn_ratio=0.8` |
+| ① 预算 | `max_tokens=0` 等于没有闸；只有 `guard.warn_tokens` 告警；失控时是「重试 × 超时 × 步数」三重叠加，唯一收尾是 `incomplete` | 新增 `core/budget.py`：`DailyBudget` 按自然日记 token/调用，`background_budget()` 支持单轮/日上限，**但默认全为 0 = 不限**（用户口径：预算上限哪有不超的、不许拿额度限制我）。留下的只有：记账、到 80% 喊一声、到线（仅当人自己填了上限）先存检查点再报停并给 `resume` 指令 | `tests/test_ops_hardening.py`（累计/取小/干涸/「默认不限且永不被拦」四条）；`agent.yaml` 为 `0/0/0 + warn_ratio 0.8` |
 | ② 漏跑 | `due()` 只取 `next_run<=now`，`mark_ran` 从 `now` 重算下一次；daemon 停摆期间错过的触发**不留痕** | `ScheduleStore.catch_up()`：逐条把错过的时间点写进新表 `schedule_skips`，`next_run` 推到未来，返回每个计划一行；服务启动先补账，每个计划**只补跑一次**（合并，不连打 N 遍），事件总线发 `schedule_missed` | 同上测试：停机 40 分钟 → 记 N 条 skip、补跑后不再重复补；`skips()` 可按时间倒查 |
 | ③ 缓存前缀 | 压缩注记拼进 `headers[-1]`（第二条 system），每次压缩都改它，实际只保住 `messages[0]` | 注记一律**新增** system 消息，既有 header 一个不动；同轮重复注记按内容去重 | 测试断言两次压缩 `out[:2]` 完全一致、首两条 system 字节不变 |
 | ④ 自造技能 | 闸门只查 frontmatter/长度/占位/凭据，过闸即 install 热加载，套话技能会常驻提示词把专用技能挤掉 | 新增 `coverage_gate()`：候选对缺口症状的召回分必须**不低于**现成最强技能，否则判「已有更合适的技能，不重复造」并拒；`SkillManager` 增 `rank()` 暴露分数 | 测试：泛化草案被拒、对口草案放行 |

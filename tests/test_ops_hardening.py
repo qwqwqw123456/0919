@@ -150,3 +150,14 @@ def test_destructive_preflight_blocks_root_and_backs_up_single_file(tmp_path: Pa
 
     outside = preflight("rm /etc/hosts", tmp_path)
     assert outside["blocked"] is True and "工作区与家目录之外" in outside["reason"]
+
+
+def test_budget_defaults_are_unlimited_and_never_block() -> None:
+    """默认口径：0 = 不限。记了多少 token 都不该被拦、被跳过。"""
+    store = DailyBudget(Path("/tmp") / f"budget3-{time.time()}.db")
+    cfg = type("C", (), {"background_token_budget": 0, "daily_token_budget": 0,
+                         "background_max_calls": 0})()
+    store.add(tokens=10_000_000, calls=200)
+    plan = background_budget(cfg, store)
+    assert plan["blocked"] is False
+    assert plan["max_tokens"] == 0 and plan["max_calls"] == 0

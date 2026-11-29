@@ -138,9 +138,9 @@ class Config:
     autonomy_max_tokens: int = 0       # 单次自主推进的 token 上限，0=不限（当前口径：只记录不设闸）
     # 无人值守预算：超了不停摆，停在下一次可续的检查点（手动跑不设此闸，只记账）
     background_concurrency: int = 2   # 后台（cron）并发上限；前台手动任务单独走，不排队
-    background_max_calls: int = 40     # 单次无人值守（cron/自主推进）调用上限，0=不限
-    background_token_budget: int = 600_000  # 单次无人值守 token 上限，0=不限
-    daily_token_budget: int = 3_000_000     # 无人值守每日 token 总额，0=不限；用完当天跳过并留痕
+    background_max_calls: int = 0      # 单次无人值守（cron/自主推进）调用上限，0=不限（默认不限）
+    background_token_budget: int = 0   # 单次无人值守 token 上限，0=不限（默认不限：只记账、提醒，不拦）
+    daily_token_budget: int = 0        # 无人值守每日 token 总额，0=不限（默认不限，要设就自己填）
     budget_warn_ratio: float = 0.8      # 到单轮预算的此比例先告警一次（不拦）
     autonomy_slim_tools: bool = True    # 自主推进只挂宿主增量工具（见 autonomy_mcp_prefixes），不挂与本地重复的 sandbox_*
     repair_rounds: int = 1             # 规划执行失败时允许模型修正参数的轮数

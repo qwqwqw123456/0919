@@ -91,12 +91,11 @@ Scope{目标/工具族/        scope 有效 → 全部直接跑        抽目标
 
 | 项 | 口径 |
 | --- | --- |
-| 谁受限 | 只限**无人值守**：cron 调度、自主推进 tick。手动 `run` 不设死闸，只记账 |
-| 单轮 | `background_token_budget`（默认 60 万 token）、`background_max_calls`（默认 40 次）；与当日余额取小 |
-| 当日 | `daily_token_budget`（默认 300 万）；用完 → 后台这一轮记 `schedule_skipped` 跳过，次日自动恢复，不硬烧 |
-| 告警 | 到单轮 80%（`budget_warn_ratio`）打一条 `[budget]`，不打断 |
-| 到线 | 不是失败：检查点已落盘，答案里直接给「回一句继续 / `resume <session_id>`」；续跑可带新预算 |
-| 记账 | `budget_days`（按日记 token/调用），`schedule_skips`（记错过的触发），两表都可直接查 |
+| 默认 | **全不限**：`background_max_calls / background_token_budget / daily_token_budget` 默认都是 0 = 不限，任何量级都不拦、不跳过 |
+| 想设才设 | 填了单一上限就按它走；填了日额度才在额度用完时跳过并留痕 |
+| 告警 | 到 80%（`budget_warn_ratio`）打一条 `[budget]`，只提醒，不打断 |
+| 到线（仅自设上限时） | 不是失败：检查点已落盘，答案里给「回一句继续 / `resume <session_id>`」 |
+| 记账 | `budget_days`（按日记 token/调用）、`schedule_skips`（记错过的触发），两表都可直接查 |
 
 一句话：**花超了不是事故，是停在你面前等你一句话；手动永远能跑。**
 
