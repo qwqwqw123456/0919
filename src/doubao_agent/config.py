@@ -103,6 +103,10 @@ class Config:
     pipeline_deadline_seconds: float = 0.0  # 0=不限；一条任务走流水线的整体时限
     pipeline_only_risk: bool = True  # 只有高风险任务进三阶段，其余走单循环
     guard_abort_seconds: float = 1800.0  # 单次运行硬上限，0=关闭；防跑飞
+    approval_timeout: float = 300.0    # 高危操作等待人点确认的秒数；超时按拒绝处理
+    trust_enabled: bool = True         # 信任分：同类操作连续成功后可自动放行 L2
+    trust_threshold: float = 0.85      # 自动放行所需信任分（0~1）
+    trust_min_samples: int = 8         # 至少积累多少次结果才启用信任放行
     guard_warn_tokens: int = 500_000  # 单次运行 token 超此值只告警不拦
     calibration_sample_rate: float = 0.1  # 分流标定采样率：按此比例落任务原文供离线回放
     skills_dir: Path = field(
@@ -256,6 +260,10 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.tool_cache_enabled = bool(data.get("tool_cache_enabled", cfg.tool_cache_enabled))
         cfg.tool_cache_ttl = max(0.0, float(data.get("tool_cache_ttl", cfg.tool_cache_ttl)))
         cfg.tool_channel_concurrency = max(0, int(data.get("tool_channel_concurrency", cfg.tool_channel_concurrency)))
+        cfg.approval_timeout = max(5.0, float(data.get("approval_timeout", cfg.approval_timeout)))
+        cfg.trust_enabled = bool(data.get("trust_enabled", cfg.trust_enabled))
+        cfg.trust_threshold = max(0.0, min(1.0, float(data.get("trust_threshold", cfg.trust_threshold))))
+        cfg.trust_min_samples = max(1, int(data.get("trust_min_samples", cfg.trust_min_samples)))
         cfg.skills_dir = Path(data.get("skills_dir", cfg.workspace / "skills"))
         cfg.context_limit = max(4, int(data.get("context_limit", cfg.context_limit)))
         cfg.context_model_summary = bool(
@@ -362,6 +370,12 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.tool_channel_concurrency = max(
             0, int(os.environ["AGENT_TOOL_CHANNEL_CONCURRENCY"])
         )
+    if os.environ.get("AGENT_APPROVAL_TIMEOUT"):
+        cfg.approval_timeout = max(5.0, float(os.environ["AGENT_APPROVAL_TIMEOUT"]))
+    if os.environ.get("AGENT_TRUST") is not None:
+        cfg.trust_enabled = os.environ["AGENT_TRUST"].lower() in ("1", "true", "yes", "on")
+    if os.environ.get("AGENT_TRUST_THRESHOLD"):
+        cfg.trust_threshold = max(0.0, min(1.0, float(os.environ["AGENT_TRUST_THRESHOLD"])))
     cfg.skills_dir = Path(os.environ.get("AGENT_SKILLS_DIR", cfg.skills_dir))
     if os.environ.get("AGENT_CONTEXT_LIMIT"):
         cfg.context_limit = max(4, int(os.environ["AGENT_CONTEXT_LIMIT"]))

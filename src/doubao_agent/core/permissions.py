@@ -7,6 +7,7 @@ from typing import Any, Awaitable, Callable
 
 from ..utils import senior_markers
 from ..types import Risk, ToolCall, ToolSpec
+from .trust import scope_of
 
 Approver = Callable[[ToolSpec, ToolCall, str], Awaitable[bool]]
 
@@ -76,12 +77,14 @@ class PermissionPolicy:
         approver: Approver | None = None,
         rules: list[dict[str, Any] | PolicyRule] | None = None,
         deny: list[dict[str, Any]] | None = None,
+        trust: Any = None,
     ) -> None:
         try:
             self.mode = PermissionMode(mode)
         except ValueError:
             self.mode = PermissionMode.GUARDED
         self.approver = approver
+        self.trust = trust
         self.rules = [
             rule if isinstance(rule, PolicyRule) else PolicyRule.from_dict(rule)
             for rule in rules or []
@@ -121,6 +124,11 @@ class PermissionPolicy:
 
         if self.mode is PermissionMode.GUARDED:
             if risk in (Risk.IRREVERSIBLE, Risk.SENIOR):
+                # 只有 L2 可逆操作能被信任分自动放行；L3 永远要人点一次。
+                if risk is Risk.IRREVERSIBLE and self.trust is not None:
+                    allowed, why = self.trust.allow(spec.name, scope_of(dict(call.arguments or {})))
+                    if allowed:
+                        return Decision(True, False, f"trust: {why}")
                 return await self._ask(spec, call, f"{risk.value} 不可逆操作")
             return Decision(True, False, "guarded")
 

@@ -31,14 +31,41 @@ from .skills import SkillManager
 from .types import ToolCall, ToolSpec
 
 
-def _make_approver():
+def _make_approver(cfg: Config):
     async def approve(spec: ToolSpec, call: ToolCall, reason: str) -> bool:
-        if not sys.stdin.isatty():
-            print(f"[权限门] 拒绝 {spec.name}（{reason}）：非交互环境无审批人", file=sys.stderr)
-            return False
-        prompt = f"\n[权限门] {reason}\n  工具: {spec.name}\n  参数: {call.arguments}\n允许执行? [y/N] "
-        answer = await asyncio.to_thread(input, prompt)
-        return answer.strip().lower() in ("y", "yes")
+        # 交互终端：直接问一句；无头/定时场景：落审批请求，等人从控制台或命令行一键放行。
+        if sys.stdin.isatty():
+            prompt = f"\n[权限门] {reason}\n  工具: {spec.name}\n  参数: {call.arguments}\n允许执行? [y/N] "
+            answer = await asyncio.to_thread(input, prompt)
+            return answer.strip().lower() in ("y", "yes")
+
+        from .core.approval import ApprovalStore, summarize_arguments
+
+        store = ApprovalStore(cfg.db_path)
+        try:
+            request = store.create(
+                spec.name,
+                reason,
+                args_summary=summarize_arguments(call.arguments),
+                risk=spec.risk.value,
+                timeout=cfg.approval_timeout,
+            )
+            print(f"[审批 #{request['id']}] {spec.name} · {reason}", file=sys.stderr)
+            print(f"  参数：{request['args_summary'] or '（无）'}", file=sys.stderr)
+            print(
+                f"  放行：doubao-agent approve allow {request['id']} ｜ "
+                f"驳回：doubao-agent approve deny {request['id']}",
+                file=sys.stderr,
+            )
+            print(
+                f"  等待 {int(cfg.approval_timeout)}s（控制台 /api/approvals 同源），超时按拒绝处理",
+                file=sys.stderr,
+            )
+            status = await store.wait(request["id"], timeout=cfg.approval_timeout)
+            print(f"[审批 #{request['id']}] {status}", file=sys.stderr)
+            return status == "approved"
+        finally:
+            store.close()
 
     return approve
 
@@ -423,6 +450,58 @@ def _tree_command(args: argparse.Namespace, cfg: Config) -> int:
         print(f"已导出：{path}")
         return 0
     return 2
+
+
+def _approve_command(cfg: Config, args: argparse.Namespace) -> int:
+    """审批中心：看有哪些高危操作在等人，一键放行或驳回。"""
+    from .core.approval import ApprovalStore
+
+    store = ApprovalStore(cfg.db_path)
+    try:
+        if args.action == "list":
+            rows = store.list(args.status)
+            if not rows:
+                print("没有待确认的高危操作")
+                return 0
+            for row in rows:
+                if row["status"] == "pending":
+                    tail = f"剩 {max(0, int(row['expires_at'] - time.time()))}s"
+                else:
+                    who = row["decided_by"] or "-"
+                    tail = f"已{row['status']}·{who}"
+                print(
+                    f"#{row['id']}\t{row['status']}\t{row['risk']}\t{row['tool']}\t"
+                    f"{row['reason']}\t{tail}"
+                )
+            print("放行：doubao-agent approve allow <ID>｜驳回：doubao-agent approve deny <ID>")
+            return 0
+
+        if args.request_id is None:
+            print("用法: approve show|allow|deny <请求ID>", file=sys.stderr)
+            return 2
+        if args.action == "show":
+            row = store.get(args.request_id)
+            if not row:
+                print("没有这条审批请求", file=sys.stderr)
+                return 1
+            print(
+                f"#{row['id']} {row['status']}｜{row['tool']}｜{row['risk']}｜{row['reason']}\n"
+                f"  参数：{row['args_summary'] or '（无）'}\n"
+                f"  有效至 {_fmt_time(row['expires_at'])}｜决策人 {row['decided_by'] or '—'}"
+            )
+            return 0
+
+        request = store.decide(
+            args.request_id,
+            args.action == "allow",
+            token=args.token,
+            by=args.by,
+            note=args.note,
+        )
+        print(f"#{request['id']} 已{request['status']}（{request['tool']} · {request['reason']}）")
+        return 0
+    finally:
+        store.close()
 
 
 def _evolve_command(args: argparse.Namespace, cfg: Config) -> int:
@@ -1273,7 +1352,7 @@ async def _run_cli(args: argparse.Namespace, cfg: Config) -> int:
     if args.cmd == "eval-tasks":
         # 评测只量本体系闭环，不挂宿主 MCP：它的传输层在不同任务里关停会抛 cancel scope 错，把整批带崩
         cfg.mcp_auto_discover = False
-    runtime = await Runtime.build(cfg, _make_approver())
+    runtime = await Runtime.build(cfg, _make_approver(cfg))
     try:
         if args.cmd == "tools":
             for spec in runtime.registry.list_tools():
@@ -1747,6 +1826,16 @@ def main(argv: list[str] | None = None) -> int:
     longterm_parser.add_argument("--gap", default=None)
     longterm_parser.add_argument("--fix", default="")
 
+    approval_parser_x = sub.add_parser(
+        "approve", help="审批中心：待确认列表 / 一键放行 / 驳回（高危操作弹窗的同一份数据）"
+    )
+    approval_parser_x.add_argument("action", choices=["list", "show", "allow", "deny"])
+    approval_parser_x.add_argument("request_id", nargs="?", type=int, default=None, help="审批请求 ID")
+    approval_parser_x.add_argument("--status", default="pending", help="list：pending/approved/denied/expired/all")
+    approval_parser_x.add_argument("--token", default="", help="一次性令牌（可选）")
+    approval_parser_x.add_argument("--by", default="user", help="决策人标记")
+    approval_parser_x.add_argument("--note", default="", help="备注")
+
     evolve_parser = sub.add_parser("evolve", help="自进化：技能用量 / 生命周期审计 / 配方蒸馏 / 缺口自造")
     evolve_parser.add_argument(
         "action", choices=["status", "audit", "pin", "unpin", "distill", "report", "forge"],
@@ -1880,6 +1969,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "audit":
         return _audit_command(args, cfg)
+
+    if args.cmd == "approve":
+        return _approve_command(cfg, args)
 
     if args.cmd == "evolve":
         return _evolve_command(args, cfg)

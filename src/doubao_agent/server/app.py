@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from ..config import Config
 from ..core.netpolicy import PRESETS, PolicyError
+from ..core.approval import ApprovalStore
 from ..core.a2a import A2AHandler
 from ..core.watcher import _run_watcher
 from ..runtime import Runtime
@@ -550,6 +551,37 @@ def create_app(config: Config) -> FastAPI:
             raise HTTPException(status_code=404, detail="session not found")
         cancelled = runtime.cancel_session(session_id)
         return {"session_id": session_id, "status": "cancelling" if cancelled else "idle"}
+
+    @app.get("/api/approvals")
+    async def list_approvals(status: str = "pending") -> dict[str, Any]:
+        """控制台弹窗的数据源：只看不改，点了才调下面的 POST。"""
+        store = ApprovalStore(rt().config.db_path)
+        try:
+            items = [dict(item) for item in store.list(status)]
+            for item in items:
+                item.pop("token", None)  # 一次性凭证不下发前端
+            return {"items": items}
+        finally:
+            store.close()
+
+    @app.post("/api/approvals/{request_id}")
+    async def decide_approval(request_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        decision = str((payload or {}).get("decision") or "").strip().lower()
+        allow = decision in ("allow", "approved", "yes", "true", "1")
+        store = ApprovalStore(rt().config.db_path)
+        try:
+            request = store.decide(
+                request_id,
+                allow,
+                token=str((payload or {}).get("token") or ""),
+                by=str((payload or {}).get("by") or "console"),
+                note=str((payload or {}).get("note") or ""),
+            )
+            return request
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            store.close()
 
     @app.post("/api/run")
     async def run(payload: dict[str, Any]) -> dict[str, Any]:

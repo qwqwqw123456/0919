@@ -153,3 +153,36 @@ def test_tree_diff_and_triage_endpoints(tmp_path) -> None:
         r = client.post("/api/tree/triage", json={})
         assert r.status_code == 200 and r.json()["ok"] is True
         assert "KEV 候选复现核查单" in r.json()["markdown"]
+
+
+def test_approvals_api_lists_and_decides(tmp_path) -> None:
+    from doubao_agent.core.approval import ApprovalStore
+
+    cfg = _config(tmp_path)
+    store = ApprovalStore(cfg.db_path)
+    try:
+        req = store.create(
+            "host.sandbox_write_file", "L2 不可逆操作", args_summary="path=/home/user/x.md", risk="L2", timeout=120
+        )
+    finally:
+        store.close()
+
+    with TestClient(create_app(cfg)) as client:
+        body = client.get("/api/approvals?status=pending").json()
+        assert [item["id"] for item in body["items"]] == [req["id"]]
+        assert "token" not in body["items"][0]
+
+        ok = client.post(f"/api/approvals/{req['id']}", json={"decision": "allow", "by": "test"})
+        assert ok.status_code == 200
+        assert ok.json()["status"] == "approved"
+
+        # 幂等：第二次点击不改写结果
+        again = client.post(f"/api/approvals/{req['id']}", json={"decision": "deny"})
+        assert again.status_code == 200
+        assert again.json()["status"] == "approved"
+        assert client.get("/api/approvals?status=pending").json()["items"] == []
+
+
+def test_approvals_api_rejects_unknown_id(tmp_path) -> None:
+    with TestClient(create_app(_config(tmp_path))) as client:
+        assert client.post("/api/approvals/9999", json={"decision": "allow"}).status_code == 400

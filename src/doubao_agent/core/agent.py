@@ -17,6 +17,7 @@ from .audit import AuditLog
 from .journal import ToolJournal
 from .memory import MemoryStore
 from .permissions import PermissionPolicy
+from .trust import scope_of
 from .planner import Plan, Planner
 from .recipe import RecipeStore
 from .session import SessionStore
@@ -1195,6 +1196,13 @@ class Agent:
             await asyncio.sleep(min(2.0, 0.2 * (2 ** (attempts - 1))))
 
         elapsed = int((time.perf_counter() - started) * 1000)
+        trust = getattr(self.policy, "trust", None)
+        if trust is not None:
+            # 信任分是旁路：记账失败不影响本次调用结果。
+            try:
+                trust.record(spec.name, scope_of(dict(arguments or {})), bool(result.ok))
+            except Exception:  # noqa: BLE001 - best-effort
+                pass
         self.audit.append(
             session_id,
             "tool_call",

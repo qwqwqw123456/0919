@@ -217,6 +217,13 @@
   .sw.on::after{transform:translateX(16px)}
 
   .toast{position:fixed;right:18px;bottom:18px;z-index:9;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+  .approve-box{position:fixed;left:18px;bottom:18px;z-index:9;display:flex;flex-direction:column;gap:8px;max-width:380px}
+  .approve-card{background:#141a1f;border:1px solid rgba(245,158,11,.5);border-radius:10px;padding:10px 12px;font-size:12px;color:#eee;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+  .approve-card h4{margin:0 0 6px;font-size:12px;color:#f59e0b}
+  .approve-card .muted{color:#8b949e;font-size:11px;margin-top:4px;word-break:break-all}
+  .approve-card .row{display:flex;gap:8px;margin-top:8px}
+  .approve-card button{flex:1;padding:6px 8px;border-radius:6px;border:1px solid #30363d;background:#161b22;color:#eee;cursor:pointer;font-size:12px}
+  .approve-card button.ok{border-color:#2ea043;color:#7ee2a8}
   .toast div{background:rgba(20,26,38,.95);border:1px solid var(--line-2);border-radius:10px;padding:9px 13px;
     font-size:12px;color:#dfe6f2;box-shadow:0 12px 30px rgba(0,0,0,.4);animation:fade .2s}
   @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
@@ -1270,6 +1277,48 @@ setInterval(() => {
     if (view === 'task') loadTask(); else loadOverview();
   }
 }, 4000);
+</script>
+<div class="approve-box" id="approveBox"></div>
+<script>
+(function approvals() {
+  const box = document.getElementById('approveBox');
+  async function tick() {
+    let items = [];
+    try {
+      const data = await api('/api/approvals?status=pending');
+      items = data.items || [];
+    } catch (e) { return; }
+    const ids = items.map(x => x.id).join(',');
+    if (box.dataset.ids === ids) return;
+    box.dataset.ids = ids;
+    box.innerHTML = '';
+    items.forEach(req => {
+      const card = document.createElement('div');
+      card.className = 'approve-card';
+      const left = Math.max(0, Math.round(req.expires_at - Date.now() / 1000));
+      card.innerHTML = '<h4>需要你确认：' + esc(req.tool) + '</h4>'
+        + '<div>' + esc(req.reason || '') + '</div>'
+        + '<div class="muted">' + esc(req.args_summary || '（无参数）') + '</div>'
+        + '<div class="muted">剩 ' + left + ' 秒，超时按拒绝</div>'
+        + '<div class="row">'
+        + '<button class="ok" data-id="' + req.id + '" data-d="allow">允许</button>'
+        + '<button data-id="' + req.id + '" data-d="deny">拒绝</button></div>';
+      box.appendChild(card);
+    });
+  }
+  box.addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-id]');
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      await post('/api/approvals/' + btn.dataset.id, {decision: btn.dataset.d});
+    } catch (err) { toast('审批失败：' + err.message); }
+    box.dataset.ids = '';
+    tick();
+  });
+  setInterval(tick, 3000);
+  tick();
+})();
 </script>
 </body>
 </html>

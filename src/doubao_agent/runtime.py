@@ -26,6 +26,7 @@ from .core.scheduler import ScheduleStore
 from .core.session import SessionStore
 from .core.skilltree import TreeLedger
 from .core.telemetry import Telemetry
+from .core.trust import TrustStore
 from .core.usage import UsageMeter
 from .core.working import WorkingMemory
 from .providers import ModelProvider, build_provider
@@ -79,6 +80,7 @@ class Runtime:
     journal: ToolJournal
     telemetry: Telemetry
     evolution: EvolutionStore | None = None
+    trust: TrustStore | None = None
     voice: Any = None
     tree: TreeLedger | None = None
     # 正在运行的会话 → 该次运行专属的 Agent（取消只作用于对应会话）
@@ -196,7 +198,14 @@ class Runtime:
 
         await registry.refresh()
 
-        policy = PermissionPolicy(config.permission_mode, approver, config.auto_approve)
+        trust = None
+        if config.trust_enabled:
+            trust = TrustStore(
+                config.db_path,
+                threshold=config.trust_threshold,
+                min_samples=config.trust_min_samples,
+            )
+        policy = PermissionPolicy(config.permission_mode, approver, config.auto_approve, trust=trust)
         sessions = SessionStore(config.db_path)
         memory = MemoryStore(config.db_path)
         working = WorkingMemory(config.db_path)
@@ -278,6 +287,7 @@ class Runtime:
             journal=journal,
             telemetry=telemetry,
             evolution=evolution,
+            trust=trust,
         )
         if voice_src is not None:
             voice_src.bind_reply(runtime.voice_reply)
@@ -320,6 +330,8 @@ class Runtime:
         self.notifier.close()
         self.journal.close()
         self.telemetry.close()
+        if self.trust is not None:
+            self.trust.close()
 
     async def reload_skills(self) -> int:
         """重新扫描技能目录并热更新工具注册表（新增/删除技能无需重启）。"""
