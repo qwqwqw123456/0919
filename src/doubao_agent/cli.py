@@ -371,7 +371,7 @@ def _probe_cache_command(args: argparse.Namespace, cfg: Config) -> int:
     from .core.usage import cached_tokens_of, classify_cache, cache_verdict_text
     from .providers import build_provider
 
-    async def _run() -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
+    async def _run() -> tuple[tuple[int, int], tuple[int, int], tuple[int, int], tuple[int, int]]:
         provider = build_provider(cfg.model, None, None)
         pad = "缓存探针填充。" * max(1, int(args.pad))
         system = "缓存探针系统提示。" + pad
@@ -390,18 +390,21 @@ def _probe_cache_command(args: argparse.Namespace, cfg: Config) -> int:
             {"role": "user", "content": "只回一个字：好"},
         ]
         try:
+            # 缓存写入有延迟：同请求连发三次，用第三次做基准，再看尾部改一句是否仍有命中
             first = await call(base)
-            same = await call(base)
+            again = await call(base)
+            warm = await call(base)
             prefix = await call(tail)
         finally:
             await provider.aclose()
-        return first, same, prefix
+        return first, again, warm, prefix
 
-    (p1, c1), (p2, c2), (p3, c3) = asyncio.run(_run())
+    (p1, c1), (p2, c2), (p3, c3), (p4, c4) = asyncio.run(_run())
     print(f"首次请求      prompt={p1} cached={c1}")
-    print(f"同请求重发    prompt={p2} cached={c2}")
-    print(f"尾部改一句    prompt={p3} cached={c3}")
-    verdict = classify_cache(p2, c2, p3, c3)
+    print(f"同请求第二次  prompt={p2} cached={c2}")
+    print(f"同请求第三次  prompt={p3} cached={c3}   ← 基准（缓存写入有延迟，前几次可能为 0 属正常）")
+    print(f"尾部改一句    prompt={p4} cached={c4}")
+    verdict = classify_cache(p3, c3, p4, c4)
     print(f"判定：{cache_verdict_text(verdict)}")
     return 0
 
