@@ -113,3 +113,35 @@ def test_budget_stop_does_not_block_goal(tmp_path) -> None:
         assert row["status"] in ("pending", "running")
     finally:
         store.close()
+
+
+def test_mcp_prefix_filter_keeps_only_incremental_tools():
+    """宿主 MCP 只挂白名单前缀，跳过与本地重复的 sandbox_*。"""
+    from types import SimpleNamespace
+
+    from doubao_agent.config import MCPServerConfig
+    from doubao_agent.sources.mcp import MCPSource
+
+    class _Session:
+        async def list_tools(self):
+            return SimpleNamespace(
+                tools=[
+                    SimpleNamespace(name="browser_gui_screenshot", description="截图", inputSchema={}),
+                    SimpleNamespace(name="sandbox_execute_bash", description="跑命令", inputSchema={}),
+                ]
+            )
+
+    source = MCPSource(MCPServerConfig(name="host", tool_prefixes=["browser_"]))
+
+    async def fake_ensure():
+        return _Session()
+
+    source._ensure = fake_ensure  # type: ignore[assignment]
+    specs = __import__("asyncio").run(source.list_tools())
+    assert [s.name for s in specs] == ["browser_gui_screenshot"]
+
+
+def test_autonomy_mcp_prefixes_default_browser_only():
+    from doubao_agent.config import Config
+
+    assert Config().autonomy_mcp_prefixes == ["browser_"]

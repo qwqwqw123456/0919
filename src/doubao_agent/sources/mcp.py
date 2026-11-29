@@ -185,7 +185,10 @@ class MCPSource:
         session = await self._ensure()
         result = await session.list_tools()
         specs: list[ToolSpec] = []
+        prefixes = tuple(getattr(self.cfg, "tool_prefixes", []) or ())
         for tool in getattr(result, "tools", []) or []:
+            if prefixes and not str(tool.name).startswith(prefixes):
+                continue
             description = getattr(tool, "description", "") or ""
             specs.append(
                 ToolSpec(

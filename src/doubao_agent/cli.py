@@ -1194,11 +1194,7 @@ async def _autonomy_command(runtime: Runtime, args: argparse.Namespace) -> int:
                 f"今日推进：#{goal['id']} {goal['title']}（P{goal['priority']}，进度 {goal['progress']}%）\n"
                 f"下一步：{task['task']}"
             )
-            print(
-                "工具面：" + ("只带本地工具（autonomy_slim_tools=1，宿主 MCP 不接入）"
-                              if not runtime.config.mcp_auto_discover
-                              else "含宿主 MCP 自动探测（autonomy_slim_tools=0）")
-            )
+            print("工具面：" + _tool_surface_desc(runtime.config))
             if not args.execute:
                 print("（预演完成：加 --execute 才真跑，会消耗模型预算）")
                 return 0
@@ -1653,11 +1649,24 @@ async def _parallel_command(runtime: Runtime, args: argparse.Namespace) -> int:
     return 0 if result["status"] == "completed" else 1
 
 
+def _tool_surface_desc(cfg: Config) -> str:
+    if not cfg.mcp_auto_discover:
+        return "只带本地工具（mcp_auto_discover=false）"
+    if cfg.mcp_host_prefixes:
+        return (
+            "本地工具 + 宿主 MCP 增量前缀 "
+            + "/".join(f"{p}*" for p in cfg.mcp_host_prefixes)
+            + "（autonomy_slim_tools=1，其余宿主工具不挂）"
+        )
+    return "本地工具 + 宿主 MCP 全量（autonomy_slim_tools=0）"
+
+
 async def _run_cli(args: argparse.Namespace, cfg: Config) -> int:
     # 自主推进默认只带本地工具：宿主 MCP 的工具面会把每步 prompt 多撑 2,582 token（实测 8,464 vs 5,882），
-    # 且它的传输层在长任务里不稳定。要宿主能力时把 autonomy_slim_tools 置 false 再跑。
+    # 全量挂会把每步 prompt 多撑 2,582 token（实测 8,464 vs 5,882），其中 8.7KB 的 sandbox_* 与本地工具重复。
     if args.cmd == "autonomy" and getattr(args, "action", "") == "tick" and cfg.autonomy_slim_tools:
-        cfg.mcp_auto_discover = False
+        # 不整个关掉宿主 MCP：只挂本地没有的增量工具（默认 browser_*），跳过与本地重复的 sandbox_*。
+        cfg.mcp_host_prefixes = list(cfg.autonomy_mcp_prefixes)
     if args.cmd == "eval-tasks":
         # 评测只量本体系闭环，不挂宿主 MCP：它的传输层在不同任务里关停会抛 cancel scope 错，把整批带崩
         cfg.mcp_auto_discover = False

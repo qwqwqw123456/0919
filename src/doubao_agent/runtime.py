@@ -103,7 +103,12 @@ class Runtime:
         if config.mcp_auto_discover and not mcp_servers:
             if await probe_http_mcp():
                 mcp_servers.append(
-                    MCPServerConfig(name="host", transport="http", url=DEFAULT_HOST_MCP_URL)
+                    MCPServerConfig(
+                        name="host",
+                        transport="http",
+                        url=DEFAULT_HOST_MCP_URL,
+                        tool_prefixes=list(config.mcp_host_prefixes),
+                    )
                 )
                 print(f"[info] 已自动接入宿主 MCP：{DEFAULT_HOST_MCP_URL}", file=sys.stderr)
             else:

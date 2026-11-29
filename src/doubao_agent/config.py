@@ -56,6 +56,7 @@ class MCPServerConfig:
     env: dict[str, str] = field(default_factory=dict)
     inherit_env: bool = False          # stdio 子进程默认只拿最小环境，不继承全量（含密钥）
     retry_cooldown: float = 60.0       # 初始化失败后的冷却时间，冷却结束允许重连
+    tool_prefixes: list[str] = field(default_factory=list)  # 只挂这些前缀的工具（空=全部）
 
 
 @dataclass
@@ -131,7 +132,7 @@ class Config:
     # 自主推进（autonomy tick --execute）单独上闸：无人值守跑，默认按次封顶，避免一次烧穿额度
     autonomy_max_calls: int = 0        # 单次自主推进的调用上限，0=不限（当前口径：只记录不设闸）
     autonomy_max_tokens: int = 0       # 单次自主推进的 token 上限，0=不限（当前口径：只记录不设闸）
-    autonomy_slim_tools: bool = True    # 自主推进只带本地工具，不自动接宿主 MCP（实测每步省 2,582 token（8,464→5,882），代价是拿不到宿主能力）
+    autonomy_slim_tools: bool = True    # 自主推进只挂宿主增量工具（见 autonomy_mcp_prefixes），不挂与本地重复的 sandbox_*
     repair_rounds: int = 1             # 规划执行失败时允许模型修正参数的轮数
     tool_retries: int = 1              # 工具失败后按策略重试的次数（仅幂等工具）
     tool_rate_limits: dict[str, int] = field(default_factory=dict)  # 按来源的每分钟调用上限
@@ -149,6 +150,8 @@ class Config:
     auto_approve: list[dict[str, Any]] = field(default_factory=list)  # 规则预授权，替代人工审批
     mcp_servers: list[MCPServerConfig] = field(default_factory=list)
     mcp_auto_discover: bool = True    # 未配置 MCP 时，启动探测云电脑标准 MCP（8091）
+    mcp_host_prefixes: list[str] = field(default_factory=list)  # 自动探测时只挂这些前缀（空=全部）
+    autonomy_mcp_prefixes: list[str] = field(default_factory=lambda: ["browser_"])  # tick 时挂的宿主前缀
     api_sources: list[ApiSourceConfig] = field(default_factory=list)
 
     def ensure_dirs(self) -> None:
@@ -335,6 +338,10 @@ def load_config(path: str | Path | None = None) -> Config:
         ]
         cfg.mcp_servers = _parse_mcp(data.get("mcp_servers", []))
         cfg.mcp_auto_discover = bool(data.get("mcp_auto_discover", cfg.mcp_auto_discover))
+        cfg.mcp_host_prefixes = [str(x) for x in data.get("mcp_host_prefixes", cfg.mcp_host_prefixes)]
+        cfg.autonomy_mcp_prefixes = [
+            str(x) for x in data.get("autonomy_mcp_prefixes", cfg.autonomy_mcp_prefixes)
+        ]
         cfg.api_sources = [
             ApiSourceConfig(name=str(i["name"]), spec_path=str(i["spec"]))
             for i in data.get("api_sources", [])
