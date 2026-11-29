@@ -17,6 +17,7 @@ from .core.limits import RateLimiter
 from .core.longterm import LongTermMemory
 from .core.memory import MemoryStore
 from .core.permissions import Approver, PermissionPolicy
+from .core.policy_rules import load_rules_file
 from .core.netpolicy import Policy as SpeedPolicy
 from .core.outbound import Notifier, config_from_dict as outbound_config
 from .core.planner import Planner
@@ -226,6 +227,14 @@ class Runtime:
                 scopes.issue(**default_loopback_scope(ttl_hours=ttl or 8.0))
             else:
                 scopes.issue(**default_recon_scope(ttl_hours=ttl))
+        rules_raw = getattr(config, "rules_file", "")
+        if rules_raw:
+            rules_path = Path(rules_raw)
+            if not rules_path.is_absolute():
+                rules_path = config.config_path.parent / rules_path
+        else:
+            rules_path = config.workspace / "policy-rules.yaml"
+        rules_file = load_rules_file(rules_path)
         policy = PermissionPolicy(
             config.permission_mode,
             approver,
@@ -235,6 +244,7 @@ class Runtime:
             paid_tools=config.paid_tools,
             scope=scopes,
             scope_enforce=getattr(config, "scope_enforce", True),
+            rules_file=rules_file,
         )
         sessions = SessionStore(config.db_path)
         memory = MemoryStore(config.db_path)

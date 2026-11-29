@@ -154,6 +154,7 @@ class Config:
     secret_sources: dict[str, str] = field(default_factory=dict)  # 兜底补进来的变量 -> 来源（不含值）
     embedding: dict[str, Any] = field(default_factory=dict)  # 宿主 embedding 能力，默认自动探测
     auto_approve: list[dict[str, Any]] = field(default_factory=list)  # 规则预授权，替代人工审批
+    rules_file: str = ""  # 独立预授权规则文件；空=<workspace>/policy-rules.yaml，AGENT_RULES_FILE 覆盖
     mcp_servers: list[MCPServerConfig] = field(default_factory=list)
     mcp_auto_discover: bool = True    # 未配置 MCP 时，启动探测云电脑标准 MCP（8091）
     mcp_host_prefixes: list[str] = field(default_factory=list)  # 自动探测时只挂这些前缀（空=全部）
@@ -343,6 +344,7 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.auto_approve = [
             dict(item) for item in data.get("auto_approve", []) if isinstance(item, dict)
         ]
+        cfg.rules_file = str(data.get("rules_file", "") or "")
         cfg.mcp_servers = _parse_mcp(data.get("mcp_servers", []))
         cfg.mcp_auto_discover = bool(data.get("mcp_auto_discover", cfg.mcp_auto_discover))
         cfg.mcp_host_prefixes = [str(x) for x in data.get("mcp_host_prefixes", cfg.mcp_host_prefixes)]
@@ -362,6 +364,7 @@ def load_config(path: str | Path | None = None) -> Config:
     if allow_env is not None:
         cfg.a2a_allow = [x.strip() for x in allow_env.split(",") if x.strip()]
     cfg.permission_mode = os.environ.get("AGENT_PERMISSION_MODE", cfg.permission_mode)
+    cfg.rules_file = os.environ.get("AGENT_RULES_FILE", cfg.rules_file)
     cfg.script_risk = os.environ.get("AGENT_SCRIPT_RISK", cfg.script_risk)
     if os.environ.get("AGENT_SCRIPT_MAX_CPU"):
         cfg.script_max_cpu = float(os.environ["AGENT_SCRIPT_MAX_CPU"])

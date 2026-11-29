@@ -39,7 +39,8 @@ git clone <仓库地址> && cd doubao-agent
 | 段 | 说明 |
 | --- | --- |
 | `model` | `provider: openai` + `base_url`（带版本段）+ `model` + `api_key_env`；`mock` 仅用于离线联通测试 |
-| `permission_mode` | `auto` / `guarded` / `manual`；配合 `auto_approve` 规则可无人值守 |
+| `permission_mode` | `auto` / `guarded` / `manual`；配合预授权规则（`auto_approve` 或独立 `policy-rules.yaml`）可无人值守 |
+| `rules_file` | 独立预授权规则文件（路径前缀 / 命令白名单 / 金额上限 / 工具参数规则）；改规则不碰 `agent.yaml`，默认 `<workspace>/policy-rules.yaml`，`AGENT_RULES_FILE` 可覆盖 |
 | `max_calls` / `max_tokens` | 单次运行的模型调用数与 token 预算，0 表示不限；每次 run 独立计时（进程级只做累计汇总，不吃预算）；接真实模型建议设上限 |
 | `serve_host` | 控制台监听地址，默认 `127.0.0.1`（仅本机）；`serve --host` 可覆盖，绑非回环必须同时配 `auth_token`，否则拒绝启动 |
 | `repair_rounds` | 规划步骤工具失败时，让模型修正参数的轮数 |

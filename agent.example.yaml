@@ -11,6 +11,10 @@ auto_approve:
     reason: 仅允许发送给本人
   # - tool: "script.*"
   #   risk: L1
+# 独立预授权规则文件（路径前缀 / 命令白名单 / 金额上限 / 工具参数规则）；
+# 改规则只改这个文件，不需要改本配置。相对路径按本文件所在目录解析；
+# 未配置时默认 <workspace>/policy-rules.yaml，AGENT_RULES_FILE 可覆盖。
+rules_file: policy-rules.yaml
 script_risk: L1                 # 脚本通道风险：L1 直接执行，L2 起需确认
 script_max_cpu: 0               # 脚本 CPU 时间上限（秒），0 表示不限
 record_recipes: true            # 成功任务自动录制为配方，可零模型回放

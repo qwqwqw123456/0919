@@ -5,12 +5,15 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from fnmatch import fnmatchcase
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from ..utils import senior_markers
 from ..types import Risk, ToolCall, ToolSpec
 from .scope import TIER_AUTHORIZED, extract_targets, is_active_tool, is_exploit_call, looks_offensive
 from .trust import scope_of
+
+if TYPE_CHECKING:
+    from .policy_rules import RuleFile
 
 Approver = Callable[[ToolSpec, ToolCall, str], Awaitable[bool]]
 
@@ -144,6 +147,7 @@ class PermissionPolicy:
         paid_tools: list[str] | None = None,
         scope: Any = None,
         scope_enforce: bool = True,
+        rules_file: RuleFile | None = None,
     ) -> None:
         try:
             self.mode = PermissionMode(mode)
@@ -164,6 +168,8 @@ class PermissionPolicy:
         ]
         # 自然语言策略编译出来的硬禁止：命中工具名或参数里出现标记就拒，连审批都不进
         self.deny = [dict(item) for item in (deny or []) if item.get("pattern")]
+        # 独立规则文件（路径前缀 / 命令白名单 / 金额上限 / 工具参数规则）
+        self.rules_file = rules_file
 
     def _match_deny(self, spec: ToolSpec, call: ToolCall) -> dict[str, Any] | None:
         """硬禁止匹配：按词边界 + 只判「动作值」，不判整段 repr。
@@ -199,6 +205,23 @@ class PermissionPolicy:
 
     def _match_rule(self, spec: ToolSpec, call: ToolCall) -> PolicyRule | None:
         return next((rule for rule in self.rules if rule.allows(spec, call)), None)
+
+    def _match_rules_file(self, spec: ToolSpec, call: ToolCall) -> str | None:
+        """独立规则文件命中：路径前缀 / 命令白名单 / 工具参数规则，且金额未超上限。
+
+        超上限不预授权，落到后面的常规闸；规则文件只做预授权，不能放开付费闸与 scope 闸。
+        """
+        rf = self.rules_file
+        if rf is None:
+            return None
+        args = dict(call.arguments or {})
+        if not rf.within_cap(args):
+            return None
+        if rf.path_hit(args) or rf.command_hit(args):
+            return rf.source or "rules file"
+        if any(rule.allows(spec, call) for rule in rf.rules):
+            return rf.source or "rules file"
+        return None
 
     def _scope_gate(self, spec: ToolSpec, call: ToolCall) -> Decision | None:
         """授权范围闸：只管主动对外的手，普通读写/检索一律不碰。
@@ -255,6 +278,9 @@ class PermissionPolicy:
         rule = self._match_rule(spec, call)
         if rule is not None:
             return Decision(True, False, f"policy: {rule.reason}")
+        file_hit = self._match_rules_file(spec, call)
+        if file_hit is not None:
+            return Decision(True, False, f"rules file: {file_hit}")
         if self.permits is not None and self.permits.consume(spec.name, dict(call.arguments or {})):
             return Decision(True, False, "resume: 一次性授权（对应挂起已被批准，用后即焚）")
 

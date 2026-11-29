@@ -6,12 +6,7 @@ scope_enforce: true      # 主动工具必须落在生效 scope 的授权目标�
 scope_autostart: true    # 启动自动签一张 recon：nmap/nuclei/ffuf 等侦察全自动，利用类动作才要 authorized
 scope_autostart_tier: recon
 scope_ttl_hours: 168
-auto_approve:
-- tool: send_message
-  arguments:
-    target_id: self
-  risk: L2
-  reason: 仅允许发送给本人
+rules_file: policy-rules.yaml  # 预授权规则独立文件（路径前缀/命令白名单/金额上限/工具规则），改规则不碰本文件
 script_risk: L1
 voice:
   enabled: true

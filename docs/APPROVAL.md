@@ -13,12 +13,26 @@
 | # | 闸 | 判什么 | 结果 |
 |---|---|---|---|
 | 1 | 硬禁止 | 配置里的 `deny` 模式 | 拒绝，不挂起、不消费等待 |
-| 2 | 预授权规则 | `auto_approve` 里写死的工具/参数 | 放行，审计写 `policy: 理由` |
+| 2 | 预授权规则 | `auto_approve` 工具/参数规则 + 独立规则文件 `policy-rules.yaml`（路径前缀 / 命令白名单 / 金额上限 / 工具参数规则） | 放行，审计写 `policy: 理由` 或 `rules file: <路径>` |
 | 3 | 恢复授权 | 上一轮挂起被批准后发出的一次性 permit（工具 + 参数指纹） | 放行一次，用后即焚 |
 | 4 | **付费闸** | 工具名 / tag / 描述 / 金额参数任一命中 | 挂起，等人回「同意」或「拒绝」 |
 | 5 | 其余 | L0–L2 非付费 | 直接放行，审计写 `guarded: L1/L2 直接放行（原 Lx）` |
 
 `manual` 档保留给"我想全手动"的场景，行为不变：读放行、写要问。`auto` 档也拦付费。
+
+### 独立规则文件（`policy-rules.yaml`）
+
+预授权规则从 `agent.yaml` 抽到单独文件：**改规则只动这个文件，不需要改 `agent.yaml`**。
+
+- 落点：`core/policy_rules.py`；默认路径 `<workspace>/policy-rules.yaml`，`agent.yaml` 的 `rules_file` 指定路径（相对路径按配置文件所在目录解析），环境变量 `AGENT_RULES_FILE` 覆盖。
+- 文件缺失或 YAML 损坏 → 回退空规则，不拖垮启动。
+- 四类口径：
+  - `path_prefixes`：路径类参数（`path/file/target/dest/src/directory/dir`）前缀命中；
+  - `commands`：命令首词或整行前缀命中（`command/cmd/script/shell`）；
+  - `amount_cap`：金额上限；带金额参数且超上限的调用不被规则预授权，落到常规闸；
+  - `auto_approve`：与旧 `agent.yaml:auto_approve` 同构的工具名/参数规则。
+- 边界：规则文件只做预授权，**放开不了付费闸与 scope 闸**；旧 `agent.yaml:auto_approve` 仍兼容，两套规则合并生效。
+- 测试：`tests/test_policy_rules.py` 12 条（三类口径解析、前缀/白名单/上限匹配、超额不预授权、改文件即生效且全程不碰 `agent.yaml`、旧规则合并）。
 
 ### 付费判定（`is_paid_tool`）
 

@@ -1,0 +1,18 @@
+# 独立预授权规则文件（从 agent.yaml 的 auto_approve 迁出）
+# 改规则只动本文件，不需要改 agent.yaml；agent.yaml 里的 rules_file 指向本文件，
+# 未配置时默认取 <workspace>/policy-rules.yaml，环境变量 AGENT_RULES_FILE 可覆盖。
+#
+# 三类预授权口径（命中且金额未超上限才放行；放开不了付费闸与 scope 闸）：
+#   path_prefixes : 路径类参数（path/file/target/dest/src/directory/dir）前缀命中
+#   commands      : 命令首词或整行前缀命中（command/cmd/script/shell）
+#   amount_cap    : 金额上限（元）；调用带金额参数且超过上限则不预授权，落到常规闸
+#   auto_approve  : 与旧 agent.yaml:auto_approve 同构的工具名/参数规则
+path_prefixes: []
+commands: []
+amount_cap: null
+auto_approve:
+  - tool: send_message
+    risk: L2
+    arguments:
+      target_id: self
+    reason: 仅允许发送给本人
