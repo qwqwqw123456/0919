@@ -129,8 +129,8 @@ class Config:
     max_calls: int = 0                 # 单次运行模型调用预算，0 表示不限
     max_tokens: int = 0                # 单次运行 token 预算，0 表示不限
     # 自主推进（autonomy tick --execute）单独上闸：无人值守跑，默认按次封顶，避免一次烧穿额度
-    autonomy_max_calls: int = 40       # 单次自主推进的模型调用上限，0=不限
-    autonomy_max_tokens: int = 400_000 # 单次自主推进的 token 上限（约 16 步，本通道每步约 24k prompt），0=不限
+    autonomy_max_calls: int = 0        # 单次自主推进的调用上限，0=不限（当前口径：只记录不设闸）
+    autonomy_max_tokens: int = 0       # 单次自主推进的 token 上限，0=不限（当前口径：只记录不设闸）
     repair_rounds: int = 1             # 规划执行失败时允许模型修正参数的轮数
     tool_retries: int = 1              # 工具失败后按策略重试的次数（仅幂等工具）
     tool_rate_limits: dict[str, int] = field(default_factory=dict)  # 按来源的每分钟调用上限

@@ -1201,9 +1201,15 @@ async def _autonomy_command(runtime: Runtime, args: argparse.Namespace) -> int:
                 session_id=str(result.get("session_id") or ""),
                 step_id=task.get("step_id"),
             )
+            snap = meter.snapshot()
             print(
                 f"\n[自主推进] {verdict}｜会话 {result.get('session_id')}｜状态 {result.get('status')}｜"
                 f"目标现在 {updated['status']}，进度 {updated['progress']}%"
+            )
+            print(
+                f"[实耗·只记录] {snap['calls']} 次调用｜{snap['total_tokens']:,} token｜"
+                f"命中 {snap['cached_tokens']:,}（{snap['cache_hit_rate'] * 100:.1f}%）｜"
+                f"未命中 {max(0, snap['prompt_tokens'] - snap['cached_tokens']):,}"
             )
             return 0 if ok or verdict == "budget_stop" else 1
 
