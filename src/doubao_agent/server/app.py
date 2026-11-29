@@ -143,12 +143,8 @@ async def _run_scheduler(runtime: Runtime, bus: EventBus) -> None:
                     {"type": "schedule_start", "id": schedule_id, "name": schedule["name"]}
                 )
                 result = await runtime.start_run(task or schedule["task"], usage=meter)
+                # 日账统一由 runtime.start_run 记，这里只判是否到线
                 spent = dict(result.get("usage") or {})
-                if store is not None:
-                    store.add(
-                        tokens=int(spent.get("total_tokens") or 0),
-                        calls=int(spent.get("calls") or 0),
-                    )
                 if spent.get("max_tokens") and spent["total_tokens"] >= spent["max_tokens"] * 0.999:
                     bus.publish(
                         {

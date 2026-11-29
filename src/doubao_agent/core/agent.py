@@ -412,9 +412,10 @@ class Agent:
         total = self.usage.prompt_tokens + self.usage.completion_tokens
         if total >= cap * max(0.0, min(1.0, self.budget_warn_ratio)):
             self._budget_warned = True
+            stage = "已过上限" if total >= cap else "接近上限"
             print(
-                f"[budget] 本轮已用 {total}/{cap} token（{total / cap:.0%}），接近上限："
-                "到线会停在检查点，回复继续即可接着跑",
+                f"[budget] 本轮已用 {total}/{cap} token（{total / cap:.0%}），{stage}："
+                "下一步会停在检查点，回复继续即可接着跑",
                 file=sys.stderr,
             )
 
@@ -891,7 +892,10 @@ class Agent:
             step += 1
             budget = self.usage.exceeded()
             if budget:
-                # 到线不是失败：检查点已在上一轮末尾落盘，这里只负责把「怎么接着跑」写清楚
+                # 到线不是失败：先把当前进度落成检查点，再把「怎么接着跑」写清楚
+                self.sessions.save_checkpoint(
+                    session_id, step, {"task": task, "message_count": len(messages), "budget_stop": True}
+                )
                 answer = (
                     f"{budget}。进度已存检查点，回一句「继续」就能从这里接着跑"
                     f"（doubao-agent resume {session_id}）"

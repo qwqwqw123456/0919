@@ -453,10 +453,17 @@ class Runtime:
             agent.guard_abort_seconds = float(guard_seconds)
         self._runs[session_id] = agent
         try:
-            return await agent.run(task, session_id, on_event=on_event, images=images)
+            result = await agent.run(task, session_id, on_event=on_event, images=images)
         finally:
             self._runs.pop(session_id, None)
             self.ingest_tree(session_id)
+        # 每次跑完都记一笔日账（手动跑也记，只是不设闸）：预算要看得见才有意义
+        if self.budget is not None:
+            spent = dict((result or {}).get("usage") or {})
+            self.budget.add(
+                tokens=int(spent.get("total_tokens") or 0), calls=int(spent.get("calls") or 0)
+            )
+        return result
 
     def ingest_tree(self, session_id: str) -> dict[str, Any] | None:
         """把一次运行的证据回写图谱；任何异常都不能影响任务本身。"""
