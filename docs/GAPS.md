@@ -73,7 +73,9 @@
 | ③ 缓存前缀 | 压缩注记拼进 `headers[-1]`（第二条 system），每次压缩都改它，实际只保住 `messages[0]` | 注记一律**新增** system 消息，既有 header 一个不动；同轮重复注记按内容去重 | 测试断言两次压缩 `out[:2]` 完全一致、首两条 system 字节不变 |
 | ④ 自造技能 | 闸门只查 frontmatter/长度/占位/凭据，过闸即 install 热加载，套话技能会常驻提示词把专用技能挤掉 | 新增 `coverage_gate()`：候选对缺口症状的召回分必须**不低于**现成最强技能，否则判「已有更合适的技能，不重复造」并拒；`SkillManager` 增 `rank()` 暴露分数 | 测试：泛化草案被拒、对口草案放行 |
 | ⑤ 禁止词 | `name + repr(args)` 整块小写子串匹配，说明文本里提到「删除」也命中（历史误伤 115 次） | 英文词按独立词边界匹配（`rm` 不再命中 `format`）；中文/短语只判命令/动作类字段的值（`command/name/target/url…`，含 `args/argv` 列表），不判说明文字 | 测试四条：`format-patch` 放行、`rm -rf` 拒；说明文本里的「删除」放行、命令值里的「删除」拒；原 policy 14 条全绿 |
-| ⑥ daemon 起不来 | `daemon start` 传相对 config 路径 + 子进程 `cwd=workspace`，且子进程 `PYTHONPATH` 里没有包根 → 子进程 `ModuleNotFoundError`，日志都来不及写，表现为「启动超时」 | config 一律转绝对路径；新增 `_package_env()` 把包根并进子进程 `PYTHONPATH` | 实跑：`daemon start` → `已启动 port=8765 pid=2815`，`/api/health` 返回 `status=ok`、33 工具、212 技能 |
+| ⑥ 删除裸奔 | `guarded` 下 `rm -rf` / 覆盖写 / 批量删全放行，靠模型自觉 | 新增 `core/destructive.py` 前置兜底：根路径与多目标通配直接拒；单点删除/覆盖先把目标复制进 `<workspace>/.trash/<时间戳>/` 并写 `manifest.json` 再放行；备份失败就不许删。`command`（本地脚本）与 `cmd`（宿主 bash）两种入参都覆盖，`cwd` 按实际执行目录解析 | 测试 `test_destructive_preflight_blocks_root_and_backs_up_single_file`；实跑（Runtime 层）：`rm probe5.txt` → 文件消失但 `.trash/.../probe5.txt` 留档，`rm -rf /` → 明确拒绝并给替代写法 |
+| ⑦ 后台挤前台 | cron 用全局 `Semaphore(3)`，手动任务排队或反之，前台等结果时被 cron 抢通道 | 后台并发单独一份额度（`background_concurrency` 默认 2）；`Runtime` 记 `foreground` 计数，cron 在前台忙时**不跑也不 mark_ran**（下一轮自然重试），手动任务永不排在 cron 后面 | `tests/test_platform.py::test_scheduler_yields_when_foreground_busy`（前台忙 → 0 次启动、0 次 mark_ran）；原并发用例仍绿 |
+| ⑧ daemon 起不来 | `daemon start` 传相对 config 路径 + 子进程 `cwd=workspace`，且子进程 `PYTHONPATH` 里没有包根 → 子进程 `ModuleNotFoundError`，日志都来不及写，表现为「启动超时」 | config 一律转绝对路径；新增 `_package_env()` 把包根并进子进程 `PYTHONPATH` | 实跑：`daemon start` → `已启动 port=8765 pid=2815`，`/api/health` 返回 `status=ok`、33 工具、212 技能 |
 
 ## 2.6 已判定不做（不是缺口）
 

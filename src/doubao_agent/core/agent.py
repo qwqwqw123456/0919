@@ -15,6 +15,7 @@ from ..providers import ModelProvider
 from ..registry import CapabilityRegistry
 from ..types import Risk, ToolCall, ToolResult
 from .audit import AuditLog
+from .destructive import preflight as destructive_preflight
 from .journal import ToolJournal
 from .memory import MemoryStore
 from .permissions import PermissionPolicy
@@ -328,6 +329,7 @@ class Agent:
         guard_abort_seconds: float = 1800.0,
         guard_warn_tokens: int = 500_000,
         budget_warn_ratio: float = 0.8,
+        workspace: str = "",
     ) -> None:
         self.registry = registry
         self.provider = provider
@@ -343,6 +345,8 @@ class Agent:
         # 预算到线前的提醒比例（到比例只喊一声，不拦；到 100% 才停在检查点等续跑）
         self.budget_warn_ratio = float(budget_warn_ratio)
         self._budget_warned = False
+        # 删除兜底要知道「工作区在哪」：相对路径一律按它解析，回收站也落它下面
+        self.workspace = Path(workspace).expanduser() if workspace else Path.cwd()
         self._started_at = 0.0
         self._fail_streak: dict[str, int] = {}
         self.recipes = recipes
@@ -403,6 +407,13 @@ class Agent:
             self._pending_tools.clear()
         self._last_usage_attrs = attrs
         self._warn_budget()
+
+    def budget_stop_answer(self, session_id: str, reason: str) -> str:
+        """预算到线统一口径：不是失败，是停在检查点等人接上。"""
+        return (
+            f"{reason}。进度已存检查点，回一句「继续」就能从这里接着跑"
+            f"（doubao-agent resume {session_id}）"
+        )
 
     def _warn_budget(self) -> None:
         """到单轮预算的告警线时喊一声；只喊一次，不打断，也不改结论。"""
@@ -1278,6 +1289,31 @@ class Agent:
                     f"｜替代路径：{self._deny_advice(spec.name)}"
                 ),
             )
+
+        # 宿主 bash 用 `cmd`，本地脚本用 `command`：两种都得管，否则换个名字就绕过去了
+        command = None
+        if isinstance(arguments, dict):
+            command = arguments.get("command") or arguments.get("cmd")
+        if isinstance(command, str) and command.strip():
+            base = arguments.get("cwd") if isinstance(arguments, dict) else None
+            guard = destructive_preflight(command, base or self.workspace)
+            if guard["blocked"]:
+                self.audit.append(
+                    session_id, "guard", tool=spec.name, blocked=True, reason=guard["reason"]
+                )
+                return ToolResult(
+                    call_id=call_id,
+                    ok=False,
+                    error=(
+                        f"删除兜底拒绝：{guard['reason']}"
+                        "｜请改成点名具体路径，或先确认这确实是你要删的东西"
+                    ),
+                )
+            if guard["backed_up"]:
+                self.audit.append(
+                    session_id, "guard", tool=spec.name,
+                    backed_up=guard["backed_up"], trash=guard["trash"],
+                )
 
         args_hash = ToolJournal.key(spec.name, arguments)
         replayable = spec.idempotent and spec.risk in (Risk.READ, Risk.REVERSIBLE)

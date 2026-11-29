@@ -137,6 +137,7 @@ class Config:
     autonomy_max_calls: int = 0        # 单次自主推进的调用上限，0=不限（当前口径：只记录不设闸）
     autonomy_max_tokens: int = 0       # 单次自主推进的 token 上限，0=不限（当前口径：只记录不设闸）
     # 无人值守预算：超了不停摆，停在下一次可续的检查点（手动跑不设此闸，只记账）
+    background_concurrency: int = 2   # 后台（cron）并发上限；前台手动任务单独走，不排队
     background_max_calls: int = 40     # 单次无人值守（cron/自主推进）调用上限，0=不限
     background_token_budget: int = 600_000  # 单次无人值守 token 上限，0=不限
     daily_token_budget: int = 3_000_000     # 无人值守每日 token 总额，0=不限；用完当天跳过并留痕
@@ -321,6 +322,7 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.max_steps = int(data.get("max_steps", cfg.max_steps))
         cfg.max_calls = max(0, int(data.get("max_calls", cfg.max_calls)))
         cfg.max_tokens = max(0, int(data.get("max_tokens", cfg.max_tokens)))
+        cfg.background_concurrency = max(1, int(data.get("background_concurrency", cfg.background_concurrency)))
         cfg.background_max_calls = max(
             0, int(data.get("background_max_calls", cfg.background_max_calls))
         )

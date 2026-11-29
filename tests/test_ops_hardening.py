@@ -130,3 +130,23 @@ def test_forge_coverage_gate_rejects_weaker_candidate(tmp_path: Path) -> None:
     )
     ok, issues = coverage_gate(strong, manager, "netscan 扫描端口超时，扫描结果为空")
     assert ok is True and issues == []
+
+
+def test_destructive_preflight_blocks_root_and_backs_up_single_file(tmp_path: Path) -> None:
+    from doubao_agent.core.destructive import preflight
+
+    (tmp_path / "a.txt").write_text("hi", encoding="utf-8")
+    assert preflight("rm -rf /", tmp_path)["blocked"] is True
+
+    single = preflight("rm -rf a.txt", tmp_path)
+    assert single["blocked"] is False
+    assert single["backed_up"] == [str(tmp_path / "a.txt")]
+    assert (Path(single["trash"]) / "manifest.json").is_file()
+    assert (Path(single["trash"]) / "a.txt").read_text(encoding="utf-8") == "hi"
+
+    (tmp_path / "b.txt").write_text("keep", encoding="utf-8")
+    overwrite = preflight("echo x > b.txt", tmp_path)
+    assert overwrite["backed_up"] == [str(tmp_path / "b.txt")]
+
+    outside = preflight("rm /etc/hosts", tmp_path)
+    assert outside["blocked"] is True and "工作区与家目录之外" in outside["reason"]

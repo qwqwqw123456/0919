@@ -190,7 +190,7 @@ async def test_scheduler_dispatches_concurrently() -> None:
             self.config = type("C", (), {"scheduler_interval": 0.02})()
             self.scheduler = FakeScheduler()
 
-        async def start_run(self, task, usage=None):
+        async def start_run(self, task, usage=None, foreground=True):
             state["active"] += 1
             state["started"] += 1
             state["max_active"] = max(state["max_active"], state["active"])
@@ -213,3 +213,43 @@ async def test_scheduler_dispatches_concurrently() -> None:
     assert state["started"] == 2
     assert state["max_active"] == 2  # 两个调度并行执行，而不是串行
     assert state["active"] == 0
+
+
+async def test_scheduler_yields_when_foreground_busy() -> None:
+    """前台有人等着结果时，cron 这轮不跑也不 mark_ran：下一轮轮询自然会重试。"""
+    state = {"started": 0, "marked": 0}
+
+    class FakeScheduler:
+        def due(self):
+            return [{"id": "1", "name": "a", "task": "t1"}]
+
+        def mark_ran(self, schedule_id: str) -> None:
+            state["marked"] += 1
+
+        def catch_up(self):
+            return []
+
+    class FakeRuntime:
+        def __init__(self) -> None:
+            self.config = type("C", (), {"scheduler_interval": 0.02, "background_concurrency": 1})()
+            self.scheduler = FakeScheduler()
+            self.foreground = 1  # 手动任务正在跑
+
+        async def start_run(self, task, usage=None, foreground=True):
+            state["started"] += 1
+            return {"status": "completed"}
+
+    class FakeBus:
+        def publish(self, event) -> None:
+            return None
+
+    task = asyncio.create_task(_run_scheduler(FakeRuntime(), FakeBus()))
+    await asyncio.sleep(0.12)
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+    assert state["started"] == 0
+    assert state["marked"] == 0

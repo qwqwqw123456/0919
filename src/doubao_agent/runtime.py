@@ -86,6 +86,7 @@ class Runtime:
     scopes: Any = None  # 授权范围台账（ScopeStore）
     pending: Any = None  # 挂起任务 + 一次性授权（对话即控制台）
     budget: Any = None  # 预算账簿（按日记无人值守 token）
+    foreground: int = 0  # 正在进行的前台（手动）运行数，cron 遇忙让路
     voice: Any = None
     tree: TreeLedger | None = None
     # 正在运行的会话 → 该次运行专属的 Agent（取消只作用于对应会话）
@@ -291,6 +292,7 @@ class Runtime:
             guard_abort_seconds=config.guard_abort_seconds,
             guard_warn_tokens=config.guard_warn_tokens,
             budget_warn_ratio=config.budget_warn_ratio,
+            workspace=str(config.workspace),
         )
         if config.pipeline_enabled:
             agent.pipeline = Pipeline(
@@ -417,6 +419,7 @@ class Runtime:
             profile=self.profile,
             skills=self.skills,
             sample_rate=self.config.calibration_sample_rate,
+            workspace=str(self.config.workspace),
         )
         if self.config.pipeline_enabled:
             spawned.pipeline = Pipeline(
@@ -444,6 +447,7 @@ class Runtime:
         images: list[str] | None = None,
         guard_seconds: float | None = None,
         usage: UsageMeter | None = None,
+        foreground: bool = True,
     ) -> dict[str, Any]:
         """每次运行使用独立 Agent，取消只影响该会话，不波及其他并发任务。"""
         session_id = session_id or self.sessions.create(task)
@@ -452,9 +456,13 @@ class Runtime:
             # 评测逐条上限交给 agent 自己收敛：外部 wait_for 取消会传染 MCP 会话
             agent.guard_abort_seconds = float(guard_seconds)
         self._runs[session_id] = agent
+        if foreground:
+            self.foreground += 1
         try:
             result = await agent.run(task, session_id, on_event=on_event, images=images)
         finally:
+            if foreground:
+                self.foreground = max(0, self.foreground - 1)
             self._runs.pop(session_id, None)
             self.ingest_tree(session_id)
         # 每次跑完都记一笔日账（手动跑也记，只是不设闸）：预算要看得见才有意义

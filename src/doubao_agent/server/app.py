@@ -114,12 +114,19 @@ async def _run_scheduler(runtime: Runtime, bus: EventBus) -> None:
     """Poll due cron schedules and dispatch them concurrently (bounded, non-blocking)."""
 
     interval = runtime.config.scheduler_interval
-    semaphore = asyncio.Semaphore(3)
+    # 后台并发单独一份额度：前台手动任务不跟 cron 抢，cron 反过来在前台忙时让路
+    semaphore = asyncio.Semaphore(
+        max(1, int(getattr(runtime.config, "background_concurrency", 2) or 2))
+    )
     inflight: set[str] = set()
     tasks: set[asyncio.Task[Any]] = set()
 
     async def dispatch(schedule: dict[str, Any], task: str | None = None) -> None:
         schedule_id = schedule["id"]
+        if getattr(runtime, "foreground", 0) > 0:
+            # 有人正等着结果：这轮先不跑，也不 mark_ran，下一轮轮询自然重试
+            inflight.discard(schedule_id)
+            return
         async with semaphore:
             store = getattr(runtime, "budget", None)
             plan = background_budget(runtime.config, store)
@@ -142,7 +149,9 @@ async def _run_scheduler(runtime: Runtime, bus: EventBus) -> None:
                 bus.publish(
                     {"type": "schedule_start", "id": schedule_id, "name": schedule["name"]}
                 )
-                result = await runtime.start_run(task or schedule["task"], usage=meter)
+                result = await runtime.start_run(
+                    task or schedule["task"], usage=meter, foreground=False
+                )
                 # 日账统一由 runtime.start_run 记，这里只判是否到线
                 spent = dict(result.get("usage") or {})
                 if spent.get("max_tokens") and spent["total_tokens"] >= spent["max_tokens"] * 0.999:
