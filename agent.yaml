@@ -46,7 +46,10 @@ scheduler_enabled: true
 scheduler_interval: 30
 max_steps: 0          # 0=不限；用户口径：不设步数闸
 max_calls: 0         # 0=不限；用户口径：不做预算硬闸
-max_tokens: 0  # 0=不限；用户口径：token 不做限制
+max_tokens: 0  # 0=不限；交互任务不做硬闸
+# 自主推进（06:00 无人值守）单独上闸：跑飞也只会烧到这一格就停
+autonomy_max_calls: 40
+autonomy_max_tokens: 200000
 repair_rounds: 1    # 规划步骤失败时让模型修正参数的轮数
 tool_retries: 1     # 幂等工具遇到瞬时错误时的重试次数（0=不重试）
 tool_rate_limits: {}  # 按通道每分钟调用上限，如 {browser: 30, default: 120}；空=不限

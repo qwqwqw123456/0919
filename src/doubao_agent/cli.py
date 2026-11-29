@@ -24,6 +24,7 @@ from .core.intake import explain as explain_intake, parse_task
 from .core.memory import KINDS as MEMORY_KINDS
 from .core.outbound import redact
 from .core.profile import ProfileStore
+from .core.usage import UsageMeter
 from .core.autonomy import GoalStore
 from .mcp_server import serve, serve_http
 from .runtime import Runtime
@@ -1176,8 +1177,19 @@ async def _autonomy_command(runtime: Runtime, args: argparse.Namespace) -> int:
             if not args.execute:
                 print("（预演完成：加 --execute 才真跑，会消耗模型预算）")
                 return 0
-            result = await runtime.start_run(task["task"], on_event=_print_event)
+            cfg = runtime.config
+            max_calls = cfg.autonomy_max_calls if getattr(args, "max_calls", None) is None else args.max_calls
+            max_tokens = cfg.autonomy_max_tokens if getattr(args, "max_tokens", None) is None else args.max_tokens
+            meter = UsageMeter(max_calls=max_calls, max_tokens=max_tokens)
+            cap = (
+                f"{max_calls if max_calls else '不限'} 次 / "
+                f"{max_tokens if max_tokens else '不限'} token"
+            )
+            print(f"闸：单轮上限 {cap}")
+            result = await runtime.start_run(task["task"], on_event=_print_event, usage=meter)
             ok = result.get("status") == "completed"
+            if not ok and meter.exceeded():
+                print(f"⚠ 已触上限并停下：{meter.exceeded()}")
             verdict = "advanced" if ok else "no_progress"
             updated = store.record(
                 goal["id"],
@@ -2004,6 +2016,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     autonomy_parser.add_argument("args", nargs="*", default=[], help="目标ID或标题；step 时为 目标ID 步骤目标")
     autonomy_parser.add_argument("--detail", default="", help="add：目标说明")
+    autonomy_parser.add_argument("--max-calls", type=int, default=None, help="tick：本次调用上限，覆盖配置")
+    autonomy_parser.add_argument("--max-tokens", type=int, default=None, help="tick：本次 token 上限，覆盖配置")
     autonomy_parser.add_argument("--priority", type=int, default=3, help="1~5，越大越优先")
     autonomy_parser.add_argument("--source", default="user", help="来源：user / system")
     autonomy_parser.add_argument("--status", default="active", help="list/gaps 的状态过滤，all 为全部")
