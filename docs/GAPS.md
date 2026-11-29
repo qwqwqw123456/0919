@@ -64,6 +64,17 @@
 | D | **成本不透明：token 与缓存命中完全不可见** | `core/usage.py` 增 `cached_tokens` 采集（兼容 OpenAI `prompt_tokens_details.cached_tokens`、顶层 `cached_tokens`、Anthropic `cache_read_input_tokens`），`snapshot()` 出 `cache_hit_rate`；`core/agent.py` 的 `model.complete` span 落 `prompt/completion/cached/cache_hit_rate`；CLI `run` 行尾与 `usage` 汇总显示命中率 | `tests/test_usage_cache.py` 7 条；全量 457 passed（基线 450）。**实跑实测（含一次自我纠错）**：LongCat-2.5-Preview 支持前缀缓存，但有约一步的写入延迟——同请求连发时前 1–2 次可能为 0，第三次起命中；只做冷判断会误判成「整段匹配」。带暖场的 `probe-cache` 实测：基准 4818 命中 4736、尾部改一句仍命中 4736 → 前缀增量缓存可用；真实 20 步任务命中 **89.9%**。故多步循环能吃到红利，关键是稳住 system + 工具清单这段前缀，别在头部插入时间戳/随机串/按任务变的召回内容 |
 | C | 画像散在记忆里，无键值、无来源/置信/冲突历史、不能停用 | `core/profile.py`：`profile_entries` + `profile_history` 两表，`set/get/list/forget/history/context_text`；改值保留旧值进历史，敏感键（password/token/secret/key/密码/密钥/凭证）直接拒写；`context_text` 一行注入 system prompt 且受字符预算约束 | `tests/test_profile.py` 6 条；实跑 set→改口→history 留「老板 → 豆神」→ forget 后不再注入 |
 
+## 2.7 本轮硬化（P0/P1 六处，已落地并实跑）
+
+| # | 原先问题 | 改法 | 证据 |
+| --- | --- | --- | --- |
+| ① 预算 | `max_tokens=0` 等于没有闸；只有 `guard.warn_tokens` 告警；失控时是「重试 × 超时 × 步数」三重叠加，唯一收尾是 `incomplete` | 新增 `core/budget.py`：`DailyBudget` 按自然日记 token/调用；`background_budget()` 取「单轮上限 ∩ 当日余额」。**只卡无人值守**（cron / 自主推进），手动跑不设死闸只记账；80% 先喊一声，到线存检查点停下，答案里直接给 `resume <session_id>` 续跑指令；当日额度用完 → 后台跳过并留 `schedule_skipped`，次日自动恢复 | `tests/test_ops_hardening.py`（预算累计/取小/干涸阻断）+ 全量 511 passed；`agent.yaml` 已写 `background_max_calls=40 / background_token_budget=600000 / daily_token_budget=3000000 / budget_warn_ratio=0.8` |
+| ② 漏跑 | `due()` 只取 `next_run<=now`，`mark_ran` 从 `now` 重算下一次；daemon 停摆期间错过的触发**不留痕** | `ScheduleStore.catch_up()`：逐条把错过的时间点写进新表 `schedule_skips`，`next_run` 推到未来，返回每个计划一行；服务启动先补账，每个计划**只补跑一次**（合并，不连打 N 遍），事件总线发 `schedule_missed` | 同上测试：停机 40 分钟 → 记 N 条 skip、补跑后不再重复补；`skips()` 可按时间倒查 |
+| ③ 缓存前缀 | 压缩注记拼进 `headers[-1]`（第二条 system），每次压缩都改它，实际只保住 `messages[0]` | 注记一律**新增** system 消息，既有 header 一个不动；同轮重复注记按内容去重 | 测试断言两次压缩 `out[:2]` 完全一致、首两条 system 字节不变 |
+| ④ 自造技能 | 闸门只查 frontmatter/长度/占位/凭据，过闸即 install 热加载，套话技能会常驻提示词把专用技能挤掉 | 新增 `coverage_gate()`：候选对缺口症状的召回分必须**不低于**现成最强技能，否则判「已有更合适的技能，不重复造」并拒；`SkillManager` 增 `rank()` 暴露分数 | 测试：泛化草案被拒、对口草案放行 |
+| ⑤ 禁止词 | `name + repr(args)` 整块小写子串匹配，说明文本里提到「删除」也命中（历史误伤 115 次） | 英文词按独立词边界匹配（`rm` 不再命中 `format`）；中文/短语只判命令/动作类字段的值（`command/name/target/url…`，含 `args/argv` 列表），不判说明文字 | 测试四条：`format-patch` 放行、`rm -rf` 拒；说明文本里的「删除」放行、命令值里的「删除」拒；原 policy 14 条全绿 |
+| ⑥ daemon 起不来 | `daemon start` 传相对 config 路径 + 子进程 `cwd=workspace`，且子进程 `PYTHONPATH` 里没有包根 → 子进程 `ModuleNotFoundError`，日志都来不及写，表现为「启动超时」 | config 一律转绝对路径；新增 `_package_env()` 把包根并进子进程 `PYTHONPATH` | 实跑：`daemon start` → `已启动 port=8765 pid=2815`，`/api/health` 返回 `status=ok`、33 工具、212 技能 |
+
 ## 2.6 已判定不做（不是缺口）
 
 | 项 | 判定 | 理由 |

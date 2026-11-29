@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from .config import Config, MCPServerConfig
 from .core.agent import Agent
+from .core.budget import DailyBudget, background_budget
 from .core.audit import AuditLog
 from .core.coordinator import Coordinator
 from .core.journal import ToolJournal
@@ -84,6 +85,7 @@ class Runtime:
     trust: TrustStore | None = None
     scopes: Any = None  # 授权范围台账（ScopeStore）
     pending: Any = None  # 挂起任务 + 一次性授权（对话即控制台）
+    budget: Any = None  # 预算账簿（按日记无人值守 token）
     voice: Any = None
     tree: TreeLedger | None = None
     # 正在运行的会话 → 该次运行专属的 Agent（取消只作用于对应会话）
@@ -288,6 +290,7 @@ class Runtime:
             pipeline_only_risk=config.pipeline_only_risk,
             guard_abort_seconds=config.guard_abort_seconds,
             guard_warn_tokens=config.guard_warn_tokens,
+            budget_warn_ratio=config.budget_warn_ratio,
         )
         if config.pipeline_enabled:
             agent.pipeline = Pipeline(
@@ -319,6 +322,7 @@ class Runtime:
             trust=trust,
             scopes=scopes,
             pending=pending_tasks,
+            budget=DailyBudget(config.db_path),
         )
         if voice_src is not None:
             voice_src.bind_reply(runtime.voice_reply)
@@ -367,6 +371,8 @@ class Runtime:
             self.scopes.close()
         if self.pending is not None:
             self.pending.close()
+        if self.budget is not None:
+            self.budget.close()
 
     async def reload_skills(self) -> int:
         """重新扫描技能目录并热更新工具注册表（新增/删除技能无需重启）。"""

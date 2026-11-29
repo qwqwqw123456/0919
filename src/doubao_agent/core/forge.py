@@ -17,7 +17,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from ..skills import SkillManager
+from ..skills import Skill, SkillManager, score_skill, parse_skill
 
 _SECRET_PATTERNS = re.compile(r"(sk-[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{12,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._-]{20,})")
 _NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{1,48}$")
@@ -96,6 +96,29 @@ def evaluate_draft(draft_dir: str | Path) -> tuple[bool, list[str]]:
     return (not issues), issues
 
 
+def coverage_gate(
+    draft_dir: str | Path, manager: SkillManager, query: str
+) -> tuple[bool, list[str]]:
+    """真需求闸：只有当候选技能对这条缺口比现成技能更相关时，才允许转正。
+
+    之前的闸门只查格式/长度/占位，一个「什么都能接」的套话技能也能过闸并常驻提示词，
+    结果是把真正的专用技能挤掉。这里用召回分做比较：候选技能对缺口症状的命中分
+    必须严格高于现成技能的最高分，否则说明需求已被覆盖，或草案根本抓不到这个活。
+    """
+    skill: Skill | None = parse_skill(Path(draft_dir) / "SKILL.md")
+    if skill is None or not query.strip():
+        return True, []  # 格式问题交给 evaluate_draft 报，不在这里重复
+    own = score_skill(skill, query)
+    rivals = manager.rank(query, limit=1)
+    best = rivals[0][0] if rivals else 0
+    if rivals and own < best:
+        return False, [
+            f"自我召回不足：候选命中分 {own} < 现成技能 {rivals[0][1].name} 的 {best}，"
+            "说明这条缺口已有更合适的技能，不重复造"
+        ]
+    return True, []
+
+
 def promote_draft(draft_dir: str | Path, manager: SkillManager) -> Any:
     """安装草案；失败自动回滚，不留半成品目录。"""
     draft = Path(draft_dir)
@@ -130,6 +153,11 @@ def forge_gaps(
         draft_dir = forge_skill(gap, drafts)
         report["forged"].append({"gap": gap["id"], "draft": str(draft_dir)})
         ok, issues = evaluate_draft(draft_dir)
+        if ok:
+            ok, more_issues = coverage_gate(
+                draft_dir, manager, str(gap.get("symptom") or "")
+            )
+            ok, issues = (not more_issues), more_issues
         if not ok:
             report["rejected"].append({"gap": gap["id"], "issues": issues})
             (draft_dir / "REVIEW.md").write_text(

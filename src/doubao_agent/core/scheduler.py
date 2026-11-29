@@ -19,6 +19,13 @@ CREATE TABLE IF NOT EXISTS schedules (
     next_run REAL,
     created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS schedule_skips (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    schedule_id INTEGER NOT NULL,
+    expected_at REAL NOT NULL,
+    detected_at REAL NOT NULL,
+    reason TEXT NOT NULL DEFAULT 'missed'
+);
 """
 
 
@@ -163,6 +170,72 @@ class ScheduleStore:
                 (now, when, schedule_id),
             )
             self._conn.commit()
+
+    def catch_up(
+        self,
+        now: float | None = None,
+        max_per_schedule: int = 50,
+        reason: str = "missed",
+    ) -> list[dict[str, Any]]:
+        """补回停机窗口里错过的触发：逐条写下错过的时间点，且每个计划只补跑一次。
+
+        以前 `due()` 只按 `next_run <= now` 取一次、跑完就从 now 重算下一次，
+        停机期间错过的次数直接消失，等于任务静默丢了。这里先把错过的每次
+        触发落进 schedule_skips（看得见），再把 next_run 推到未来，
+        由调用方按返回的列表立刻补跑一次（合并成一次，不连打 N 遍）。
+        """
+        now = time.time() if now is None else float(now)
+        missed: list[dict[str, Any]] = []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM schedules WHERE enabled = 1 AND next_run IS NOT NULL "
+                "AND next_run <= ? ORDER BY next_run",
+                (now,),
+            ).fetchall()
+            for row in rows:
+                cron = row["cron"]
+                cursor_at = float(row["next_run"])
+                occurrences: list[float] = []
+                for _ in range(max_per_schedule):
+                    if cursor_at > now:
+                        break
+                    occurrences.append(cursor_at)
+                    nxt = next_run(cron, after=cursor_at)
+                    if nxt is None or nxt <= cursor_at:
+                        break
+                    cursor_at = nxt
+                if not occurrences:
+                    continue
+                for stamp in occurrences:
+                    self._conn.execute(
+                        "INSERT INTO schedule_skips(schedule_id, expected_at, detected_at, reason) "
+                        "VALUES (?, ?, ?, ?)",
+                        (row["id"], stamp, now, reason),
+                    )
+                when = next_run(cron, after=now)
+                self._conn.execute(
+                    "UPDATE schedules SET next_run = ? WHERE id = ?", (when, row["id"])
+                )
+                record = dict(row)
+                record.update(
+                    {
+                        "missed": len(occurrences),
+                        "first_missed": occurrences[0],
+                        "last_missed": occurrences[-1],
+                        "catch_up": True,
+                    }
+                )
+                missed.append(record)
+            self._conn.commit()
+        return missed
+
+    def skips(self, limit: int = 100) -> list[dict[str, Any]]:
+        """错过的触发流水（最近在前），用来核对「停机期间到底丢了什么」。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM schedule_skips ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def close(self) -> None:
         with self._lock:

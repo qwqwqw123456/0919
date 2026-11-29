@@ -113,6 +113,23 @@ def is_paid_tool(spec: ToolSpec, call: ToolCall | None = None, extra: tuple[str,
     return False
 
 
+_ACTION_KEYS = (
+    "command", "cmd", "script", "shell", "action", "op", "operation",
+    "tool", "tool_name", "name", "target", "url", "query", "path", "pattern",
+)
+# 命令行类参数常以列表给出：拼成一行再判词边界，才不会漏掉 toolbox.run 这种转发调用
+_LIST_KEYS = ("args", "argv", "params", "arguments")
+_ASCII_WORD = re.compile(r"[a-z0-9_.-]+")
+
+
+def _token_hit(word: str, haystack: str) -> bool:
+    """英文词按独立词边界命中：rm 不命中 format，cat 不命中 concatenate。"""
+    if not word or not haystack:
+        return False
+    boundary = r"[a-z0-9_-]"
+    return re.search(rf"(?<!{boundary}){re.escape(word)}(?!{boundary})", haystack) is not None
+
+
 class PermissionPolicy:
     """Reversibility-based gating plus explicit preauthorization rules."""
 
@@ -149,9 +166,34 @@ class PermissionPolicy:
         self.deny = [dict(item) for item in (deny or []) if item.get("pattern")]
 
     def _match_deny(self, spec: ToolSpec, call: ToolCall) -> dict[str, Any] | None:
-        blob = (str(spec.name) + " " + repr(call.arguments or {})).lower()
+        """硬禁止匹配：按词边界 + 只判「动作值」，不判整段 repr。
+
+        以前把 `name + repr(args)` 整块小写做子串匹配，参数里只要**提到**某个词就拒
+        （例如说明文本写「删除前先备份」也会命中「删除」），历史上一共误伤 115 次。
+        现在：英文词要求独立词边界（rm 不会命中 format），中文词只看命令/动作类字段的值。
+        """
+        args = dict(call.arguments or {})
+        name = str(spec.name).lower()
+        values = [
+            str(args.get(key) or "").lower()
+            for key in _ACTION_KEYS
+            if isinstance(args.get(key), (str, int, float))
+        ]
+        values += [
+            " ".join(str(part) for part in args[key]).lower()
+            for key in _LIST_KEYS
+            if isinstance(args.get(key), (list, tuple))
+        ]
         for item in self.deny:
-            if str(item.get("pattern") or "").lower() in blob:
+            pattern = str(item.get("pattern") or "").lower().strip()
+            if not pattern:
+                continue
+            if _ASCII_WORD.fullmatch(pattern):
+                if _token_hit(pattern, name) or any(_token_hit(pattern, value) for value in values):
+                    return item
+                continue
+            # 中文或短语：只对动作值判，避免说明文字误伤
+            if pattern in name or any(pattern in value for value in values):
                 return item
         return None
 

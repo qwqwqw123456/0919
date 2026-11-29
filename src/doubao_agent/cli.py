@@ -1005,6 +1005,17 @@ def _audit_command(args: argparse.Namespace, cfg: Config) -> int:
     return 1 if failed else 0
 
 
+def _package_env() -> dict[str, str]:
+    """守护子进程的导入环境：把本包所在的父目录并进 PYTHONPATH。"""
+    env = dict(os.environ)
+    root = str(Path(__file__).resolve().parent.parent)
+    parts = [part for part in env.get("PYTHONPATH", "").split(os.pathsep) if part]
+    if root not in parts:
+        parts.insert(0, root)
+    env["PYTHONPATH"] = os.pathsep.join(parts)
+    return env
+
+
 def _daemon_command(args: argparse.Namespace, cfg: Config) -> int:
     from . import daemon
 
@@ -1022,13 +1033,17 @@ def _daemon_command(args: argparse.Namespace, cfg: Config) -> int:
                 "-m",
                 "doubao_agent.daemon",
                 "--config",
-                args.config or "/workspace/agent.yaml",
+                # 必须给绝对路径：子进程 cwd 是 workspace，相对路径会在那边解析不到而超时
+                str(Path(args.config).resolve()) if args.config else "/workspace/agent.yaml",
                 "--port",
                 str(port),
                 "--workspace",
                 str(cfg.workspace),
             ],
             cwd=str(cfg.workspace),
+            # 子进程 cwd 在 workspace 里，源码包不在 sys.path 时 `-m doubao_agent.daemon` 会直接
+            # ModuleNotFoundError 掉，日志都来不及写；这里把包根显式塞进 PYTHONPATH。
+            env=_package_env(),
             start_new_session=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -1285,8 +1300,24 @@ async def _autonomy_command(runtime: Runtime, args: argparse.Namespace) -> int:
                 print("（预演完成：加 --execute 才真跑，会消耗模型预算）")
                 return 0
             cfg = runtime.config
-            max_calls = cfg.autonomy_max_calls if getattr(args, "max_calls", None) is None else args.max_calls
-            max_tokens = cfg.autonomy_max_tokens if getattr(args, "max_tokens", None) is None else args.max_tokens
+            # 无人值守按「单轮上限 + 当日余额」走，超了不硬跑：跳过并留一句原因
+            from .core.budget import background_budget
+
+            ledger = getattr(runtime, "budget", None)
+            plan = background_budget(cfg, ledger)
+            if plan["blocked"] and getattr(args, "max_calls", None) is None:
+                print(f"（本轮跳过：{plan['reason']}；想现在硬跑就加 --max-tokens）")
+                return 0
+            max_calls = (
+                cfg.autonomy_max_calls or plan["max_calls"]
+                if getattr(args, "max_calls", None) is None
+                else args.max_calls
+            )
+            max_tokens = (
+                cfg.autonomy_max_tokens or plan["max_tokens"]
+                if getattr(args, "max_tokens", None) is None
+                else args.max_tokens
+            )
             meter = UsageMeter(max_calls=max_calls, max_tokens=max_tokens)
             cap = (
                 f"{max_calls if max_calls else '不限'} 次 / "
@@ -1322,8 +1353,14 @@ async def _autonomy_command(runtime: Runtime, args: argparse.Namespace) -> int:
                 if claims["missing"]:
                     ok = False
                     print(f"⚠ 汇报里这些产物不存在：{', '.join(claims['missing'])}")
+            if ledger is not None:
+                snap = meter.snapshot()
+                ledger.add(tokens=int(snap["total_tokens"]), calls=int(snap["calls"]))
             if hit_cap:
                 print(f"⚠ 已触上限并停下（正常收敛，不计无进展）：{hit_cap}")
+                sid = str(result.get("session_id") or "")
+                if sid:
+                    print(f"  续跑：doubao-agent resume {sid}（进度已存检查点）")
                 verdict = "budget_stop"
             elif ok:
                 verdict = "advanced"

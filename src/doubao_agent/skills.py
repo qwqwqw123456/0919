@@ -103,6 +103,15 @@ def _terms(text: str) -> set[str]:
     return words | grams
 
 
+def score_skill(skill: Skill, query: str) -> int:
+    """技能对一条查询的相关度：名字 / 描述 / 标签里命中的词数。"""
+    terms = _terms(query)
+    if not terms:
+        return 0
+    haystack = " ".join([skill.name, skill.description, *skill.tags]).lower()
+    return sum(1 for term in terms if term in haystack)
+
+
 class SkillManager:
     """扫描技能目录；元数据常驻，正文与资源按需加载。"""
 
@@ -175,18 +184,18 @@ class SkillManager:
         ]
         return "\n".join(rows)
 
-    def match(self, query: str, limit: int = 2) -> list[Skill]:
+    def rank(self, query: str, limit: int = 2) -> list[tuple[int, Skill]]:
+        """带分数的召回结果；分数即命中的词数，供闸门判断「谁更相关」。"""
         terms = _terms(query)
         if not terms:
             return []
-        scored: list[tuple[int, Skill]] = []
-        for skill in self.list():
-            haystack = " ".join([skill.name, skill.description, *skill.tags]).lower()
-            score = sum(1 for term in terms if term in haystack)
-            if score:
-                scored.append((score, skill))
+        scored = [(score_skill(skill, query), skill) for skill in self.list()]
+        scored = [item for item in scored if item[0] > 0]
         scored.sort(key=lambda item: item[0], reverse=True)
-        return [skill for _, skill in scored[:limit]]
+        return scored[:limit]
+
+    def match(self, query: str, limit: int = 2) -> list[Skill]:
+        return [skill for _, skill in self.rank(query, limit=limit)]
 
     def knowledge_context(self, query: str, limit: int = 2) -> str:
         """把命中的知识型技能正文注入规划提示，可执行技能不注入。"""

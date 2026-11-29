@@ -190,7 +190,7 @@ async def test_scheduler_dispatches_concurrently() -> None:
             self.config = type("C", (), {"scheduler_interval": 0.02})()
             self.scheduler = FakeScheduler()
 
-        async def start_run(self, task):
+        async def start_run(self, task, usage=None):
             state["active"] += 1
             state["started"] += 1
             state["max_active"] = max(state["max_active"], state["active"])

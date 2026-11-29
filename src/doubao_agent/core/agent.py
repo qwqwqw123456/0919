@@ -6,6 +6,7 @@ import inspect
 import json
 import mimetypes
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -176,14 +177,16 @@ def _compact(
     if unique_conclusions:
         notes.append(_CONCLUSION_HEADER + "\n- " + "\n- ".join(unique_conclusions))
     if notes:
-        # 压缩注记绝不并进 headers[0]：它一动，整段缓存前缀就废
+        # 注记一律新增一条 system，绝不改任何既有 header：
+        # 之前把注记拼进 headers[-1]，等于每次压缩都改第二条 system，前缀缓存只剩 messages[0] 有效。
         merged = "\n\n".join(notes)
-        if len(system := headers) >= 2:
-            last = dict(headers[-1])
-            last["content"] = str(last.get("content") or "") + "\n\n" + merged
-            headers = [*headers[:-1], last]
-        else:
-            headers = [headers[0], {"role": "system", "content": merged}]
+        headers = [*headers, {"role": "system", "content": merged}]
+        # 同一轮里注记会反复插入，按内容去重，避免前缀越长越乱
+        seen: list[dict[str, Any]] = []
+        for message in headers:
+            if message not in seen:
+                seen.append(message)
+        headers = seen
     # 注记可能新增一条 header，总条数仍要卡在 limit 内：先从最老的对话开始丢
     while len(headers) + len(keep) > limit and len(keep) > 1:
         keep = keep[1:]
@@ -324,6 +327,7 @@ class Agent:
         pipeline_only_risk: bool = True,
         guard_abort_seconds: float = 1800.0,
         guard_warn_tokens: int = 500_000,
+        budget_warn_ratio: float = 0.8,
     ) -> None:
         self.registry = registry
         self.provider = provider
@@ -336,6 +340,9 @@ class Agent:
         self.pipeline_only_risk = bool(pipeline_only_risk)
         self.guard_abort_seconds = float(guard_abort_seconds)
         self.guard_warn_tokens = int(guard_warn_tokens)
+        # 预算到线前的提醒比例（到比例只喊一声，不拦；到 100% 才停在检查点等续跑）
+        self.budget_warn_ratio = float(budget_warn_ratio)
+        self._budget_warned = False
         self._started_at = 0.0
         self._fail_streak: dict[str, int] = {}
         self.recipes = recipes
@@ -395,6 +402,21 @@ class Agent:
             attrs["read_tools"] = self._pending_tools[-8:]
             self._pending_tools.clear()
         self._last_usage_attrs = attrs
+        self._warn_budget()
+
+    def _warn_budget(self) -> None:
+        """到单轮预算的告警线时喊一声；只喊一次，不打断，也不改结论。"""
+        cap = int(self.usage.max_tokens or 0)
+        if not cap or self._budget_warned:
+            return
+        total = self.usage.prompt_tokens + self.usage.completion_tokens
+        if total >= cap * max(0.0, min(1.0, self.budget_warn_ratio)):
+            self._budget_warned = True
+            print(
+                f"[budget] 本轮已用 {total}/{cap} token（{total / cap:.0%}），接近上限："
+                "到线会停在检查点，回复继续即可接着跑",
+                file=sys.stderr,
+            )
 
     async def _complete(
         self,
@@ -869,7 +891,11 @@ class Agent:
             step += 1
             budget = self.usage.exceeded()
             if budget:
-                answer = budget
+                # 到线不是失败：检查点已在上一轮末尾落盘，这里只负责把「怎么接着跑」写清楚
+                answer = (
+                    f"{budget}。进度已存检查点，回一句「继续」就能从这里接着跑"
+                    f"（doubao-agent resume {session_id}）"
+                )
                 self.sessions.finish(session_id, answer, "incomplete")
                 self.audit.append(
                     session_id, "finish", step=step - 1, answer=answer, budget=True,

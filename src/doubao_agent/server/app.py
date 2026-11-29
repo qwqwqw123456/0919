@@ -13,12 +13,14 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from ..config import Config
+from ..core.budget import background_budget
 from ..core.netpolicy import PRESETS, PolicyError
 from ..core.approval import ApprovalStore
 from ..core.a2a import A2AHandler
 from ..core.watcher import _run_watcher
 from ..runtime import Runtime
 from ..voice.ws import handle_voice_ws
+from ..core.usage import UsageMeter
 from ..types import ToolSpec
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -116,19 +118,76 @@ async def _run_scheduler(runtime: Runtime, bus: EventBus) -> None:
     inflight: set[str] = set()
     tasks: set[asyncio.Task[Any]] = set()
 
-    async def dispatch(schedule: dict[str, Any]) -> None:
+    async def dispatch(schedule: dict[str, Any], task: str | None = None) -> None:
         schedule_id = schedule["id"]
         async with semaphore:
+            store = getattr(runtime, "budget", None)
+            plan = background_budget(runtime.config, store)
+            if plan["blocked"]:
+                # 额度用完不硬跑：记一笔 skip 说清楚，下一轮（通常是第二天）自动恢复
+                bus.publish(
+                    {
+                        "type": "schedule_skipped",
+                        "id": schedule_id,
+                        "name": schedule["name"],
+                        "reason": plan["reason"],
+                    }
+                )
+                print(f"[budget] {schedule['name']} skipped: {plan['reason']}", flush=True)
+                runtime.scheduler.mark_ran(schedule_id)
+                inflight.discard(schedule_id)
+                return
+            meter = UsageMeter(max_calls=plan["max_calls"], max_tokens=plan["max_tokens"])
             try:
                 bus.publish(
                     {"type": "schedule_start", "id": schedule_id, "name": schedule["name"]}
                 )
-                await runtime.start_run(schedule["task"])
+                result = await runtime.start_run(task or schedule["task"], usage=meter)
+                spent = dict(result.get("usage") or {})
+                if store is not None:
+                    store.add(
+                        tokens=int(spent.get("total_tokens") or 0),
+                        calls=int(spent.get("calls") or 0),
+                    )
+                if spent.get("max_tokens") and spent["total_tokens"] >= spent["max_tokens"] * 0.999:
+                    bus.publish(
+                        {
+                            "type": "schedule_budget_stop",
+                            "id": schedule_id,
+                            "name": schedule["name"],
+                            "session": result.get("session_id"),
+                            "tokens": spent["total_tokens"],
+                        }
+                    )
             except Exception:  # noqa: BLE001 - one schedule must not kill the loop
                 pass
             finally:
                 runtime.scheduler.mark_ran(schedule_id)
                 inflight.discard(schedule_id)
+
+    # 停机窗口里错过的触发先补回来：每个计划补跑一次，错过次数落进 schedule_skips
+    try:
+        for schedule in runtime.scheduler.catch_up():
+            bus.publish(
+                {
+                    "type": "schedule_missed",
+                    "id": schedule["id"],
+                    "name": schedule["name"],
+                    "missed": schedule["missed"],
+                }
+            )
+            print(
+                f"[catch-up] {schedule['name']} 错过 {schedule['missed']} 次，补跑一次",
+                flush=True,
+            )
+            inflight.add(schedule["id"])
+            task = asyncio.create_task(
+                dispatch(schedule, task=f"（补跑：停机期间错过 {schedule['missed']} 次）{schedule['task']}")
+            )
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+    except Exception as exc:  # noqa: BLE001 - 补跑失败不影响正常轮询
+        print(f"[catch-up] skipped: {type(exc).__name__}: {exc}", flush=True)
 
     try:
         while True:

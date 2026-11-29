@@ -136,6 +136,11 @@ class Config:
     # 自主推进（autonomy tick --execute）单独上闸：无人值守跑，默认按次封顶，避免一次烧穿额度
     autonomy_max_calls: int = 0        # 单次自主推进的调用上限，0=不限（当前口径：只记录不设闸）
     autonomy_max_tokens: int = 0       # 单次自主推进的 token 上限，0=不限（当前口径：只记录不设闸）
+    # 无人值守预算：超了不停摆，停在下一次可续的检查点（手动跑不设此闸，只记账）
+    background_max_calls: int = 40     # 单次无人值守（cron/自主推进）调用上限，0=不限
+    background_token_budget: int = 600_000  # 单次无人值守 token 上限，0=不限
+    daily_token_budget: int = 3_000_000     # 无人值守每日 token 总额，0=不限；用完当天跳过并留痕
+    budget_warn_ratio: float = 0.8      # 到单轮预算的此比例先告警一次（不拦）
     autonomy_slim_tools: bool = True    # 自主推进只挂宿主增量工具（见 autonomy_mcp_prefixes），不挂与本地重复的 sandbox_*
     repair_rounds: int = 1             # 规划执行失败时允许模型修正参数的轮数
     tool_retries: int = 1              # 工具失败后按策略重试的次数（仅幂等工具）
@@ -316,6 +321,16 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.max_steps = int(data.get("max_steps", cfg.max_steps))
         cfg.max_calls = max(0, int(data.get("max_calls", cfg.max_calls)))
         cfg.max_tokens = max(0, int(data.get("max_tokens", cfg.max_tokens)))
+        cfg.background_max_calls = max(
+            0, int(data.get("background_max_calls", cfg.background_max_calls))
+        )
+        cfg.background_token_budget = max(
+            0, int(data.get("background_token_budget", cfg.background_token_budget))
+        )
+        cfg.daily_token_budget = max(0, int(data.get("daily_token_budget", cfg.daily_token_budget)))
+        cfg.budget_warn_ratio = min(
+            1.0, max(0.0, float(data.get("budget_warn_ratio", cfg.budget_warn_ratio)))
+        )
         cfg.autonomy_max_calls = max(0, int(data.get("autonomy_max_calls", cfg.autonomy_max_calls)))
         cfg.autonomy_max_tokens = max(0, int(data.get("autonomy_max_tokens", cfg.autonomy_max_tokens)))
         cfg.autonomy_slim_tools = bool(data.get("autonomy_slim_tools", cfg.autonomy_slim_tools))
