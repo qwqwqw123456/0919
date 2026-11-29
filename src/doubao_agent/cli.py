@@ -31,6 +31,142 @@ from .skills import SkillManager
 from .types import ToolCall, ToolSpec
 
 
+async def _handle_pending_decision(runtime, text: str) -> tuple[bool, str | None]:
+    """对话里的下一句话如果是口令，就从挂起点恢复。
+
+    返回 (是否已处理, 要重跑的原任务)。拒绝时任务是空串；不是口令时 (False, None)。
+    手机端不会带 session_id，所以按“最近一条未过期挂起”取。
+    """
+    from .core.suspend import PendingTaskStore, parse_decision
+
+    cfg = runtime.config
+    store = PendingTaskStore(cfg.db_path)
+    try:
+        expired = store.sweep()
+        if expired:
+            print(f"[审批] {expired} 条挂起已超时，按拒绝处理", file=sys.stderr)
+        parsed = parse_decision(text)
+        pending = None
+        if parsed and parsed.get("pending_id"):
+            candidate = store.get(int(parsed["pending_id"]))
+            if candidate and candidate["status"] == "pending":
+                pending = candidate
+        if pending is None:
+            pending = store.latest_open()
+        if pending is None or parsed is None:
+            return False, None
+        store.decide(pending["id"], bool(parsed["allow"]), by="chat", note=str(parsed.get("raw") or ""))
+    finally:
+        store.close()
+
+    if not parsed["allow"]:
+        print(f"[审批 #{pending['id']}] 已拒绝，原任务不再执行。", file=sys.stderr)
+        return True, ""
+    if parsed.get("remember") and getattr(runtime, "trust", None) is not None:
+        from .core.trust import scope_of
+
+        runtime.trust.pin(pending["tool"], scope_of(pending.get("arguments") or {}))
+        print(
+            f"[审批 #{pending['id']}] 已放行，并钉住 {pending['tool']} 的该参数范围，之后同类不再问。",
+            file=sys.stderr,
+        )
+    else:
+        print(f"[审批 #{pending['id']}] 已放行，继续原任务。", file=sys.stderr)
+    return True, str(pending.get("task") or "") or None
+
+
+def _pending_command(cfg: Config, args: argparse.Namespace) -> int:
+    """挂起队列：看清楚卡在哪一步，也能先放行、之后再跑。"""
+    from .core.suspend import PendingTaskStore
+
+    store = PendingTaskStore(cfg.db_path)
+    try:
+        store.sweep()
+        if args.action == "list":
+            rows = store.list(args.status)
+            if not rows:
+                print("没有挂起的高危操作")
+                return 0
+            for row in rows:
+                left = max(0, int(row["expires_at"] - time.time()))
+                task = (row["task"] or "").replace("\n", " ")[:40]
+                print(
+                    f"#{row['id']}\t{row['status']}\t{row['risk']}\t{row['tool']}\t"
+                    f"{row['reason']}\t剩 {left}s\t原任务: {task or '-'}"
+                )
+            print("回复「同意」放行／「拒绝」终止；或 doubao-agent pending allow <ID>")
+            return 0
+        if args.request_id is None:
+            print("用法: pending list|show|allow|deny|resume|unpin <ID>", file=sys.stderr)
+            return 2
+        row = store.get(args.request_id)
+        if row is None:
+            print("没有这条挂起记录", file=sys.stderr)
+            return 1
+        if args.action == "show":
+            print(
+                f"#{row['id']} {row['status']}｜{row['tool']}｜{row['risk']}｜{row['reason']}\n"
+                f"  参数：{row['args_summary'] or '（无）'}\n"
+                f"  原任务：{row['task'] or '（未记录）'}\n"
+                f"  剩余：{max(0, int(row['expires_at'] - time.time()))}s"
+            )
+            return 0
+        if args.action == "unpin":
+            from .core.trust import scope_of
+
+            removed = 0
+            if cfg.trust_enabled:
+                from .core.trust import TrustStore
+
+                trust = TrustStore(cfg.db_path, threshold=cfg.trust_threshold, min_samples=cfg.trust_min_samples)
+                try:
+                    removed = trust.unpin(row["tool"], scope_of(row.get("arguments") or {}))
+                finally:
+                    trust.close()
+            print(f"已取消钉住 {removed} 条")
+            return 0
+        allow = args.action in ("allow", "resume")
+        decided = store.decide(row["id"], allow, by=args.by, note=args.note)
+        if decided is None:
+            print("没有这条挂起记录", file=sys.stderr)
+            return 1
+        print(f"#{decided['id']} 已{decided['status']}（{decided['tool']} · {decided['reason']}）")
+        if args.action == "resume":
+            print("该任务需要重新执行：`doubao-agent run \"<原任务>\"`（一次性授权已发放）", file=sys.stderr)
+        return 0
+    finally:
+        store.close()
+
+
+def _push_approval(cfg: Config, request: dict, tool: str, reason: str) -> bool:
+    """把待批推到手机能收到的地方（飞书/SMTP）。
+
+    手机 APP + 云电脑场景下，127.0.0.1 的控制台页面根本打不开，
+    所以审批不能只靠页面弹窗；这里直接把一行带 ID 的文本推到人身上。
+    console 通道不重复推（stderr 已经打了）。失败静默：推送不能卡住等待。
+    """
+    try:
+        from .core.outbound import feishu_transport, outbound_config, smtp_transport
+
+        conf = outbound_config(cfg.outbound)
+        text = (
+            f"【待确认 #{request['id']}】{tool}\n"
+            f"原因：{reason}\n"
+            f"参数：{request['args_summary'] or '（无）'}\n"
+            f"回「放行 {request['id']}」或「拒绝 {request['id']}」，"
+            f"{int(cfg.approval_timeout)}s 内没回按拒绝。"
+        )
+        if conf.channel == "feishu" and conf.feishu_webhook_url:
+            feishu_transport(conf)(text)
+            return True
+        if conf.channel == "smtp" and conf.smtp_host and conf.smtp_to:
+            smtp_transport(conf)(text)
+            return True
+    except Exception:  # noqa: BLE001 - 推送失败不影响审批走等待/超时
+        return False
+    return False
+
+
 def _make_approver(cfg: Config):
     async def approve(spec: ToolSpec, call: ToolCall, reason: str) -> bool:
         # 交互终端：直接问一句；无头/定时场景：落审批请求，等人从控制台或命令行一键放行。
@@ -39,7 +175,34 @@ def _make_approver(cfg: Config):
             answer = await asyncio.to_thread(input, prompt)
             return answer.strip().lower() in ("y", "yes")
 
-        from .core.approval import ApprovalStore, summarize_arguments
+        from .core.approval import summarize_arguments
+
+        if (cfg.approval_mode or "suspend").lower() == "suspend":
+            # 对话即控制台：不等待、不占算力，落库后直接挂起本轮。
+            from .core.suspend import CURRENT_TASK, PendingTaskStore, SuspendHalt
+
+            ctx = CURRENT_TASK.get() or {}
+            store = PendingTaskStore(cfg.db_path)
+            try:
+                pending = store.create(
+                    spec.name,
+                    reason,
+                    arguments=dict(call.arguments or {}),
+                    args_summary=summarize_arguments(call.arguments),
+                    risk=spec.risk.value,
+                    timeout=cfg.approval_timeout,
+                    task=str(ctx.get("task") or ""),
+                    session_id=str(ctx.get("session_id") or ""),
+                )
+            finally:
+                store.close()
+            print(
+                f"[挂起 #{pending['id']}] {spec.name} · {reason}｜回复「同意」或「拒绝」继续",
+                file=sys.stderr,
+            )
+            raise SuspendHalt(pending)
+
+        from .core.approval import ApprovalStore
 
         store = ApprovalStore(cfg.db_path)
         try:
@@ -58,9 +221,11 @@ def _make_approver(cfg: Config):
                 file=sys.stderr,
             )
             print(
-                f"  等待 {int(cfg.approval_timeout)}s（控制台 /api/approvals 同源），超时按拒绝处理",
+                f"  等待 {int(cfg.approval_timeout)}s，超时按拒绝处理",
                 file=sys.stderr,
             )
+            if _push_approval(cfg, request, spec.name, reason):
+                print("  已推送到手机（飞书/SMTP）：回一句「放行 %d」或「拒绝 %d」即可" % (request['id'], request['id']), file=sys.stderr)
             status = await store.wait(request["id"], timeout=cfg.approval_timeout)
             print(f"[审批 #{request['id']}] {status}", file=sys.stderr)
             return status == "approved"
@@ -1617,6 +1782,12 @@ async def _run_cli(args: argparse.Namespace, cfg: Config) -> int:
             for warning in bundle.warnings:
                 print(f"[附件] {warning}", file=sys.stderr)
             images = list(args.image or []) + bundle.images
+            handled, resume_task = await _handle_pending_decision(runtime, args.task)
+            if handled:
+                if not resume_task:
+                    return 1
+                print(f"[审批] 从挂起点继续：{resume_task[:60]}", file=sys.stderr)
+                args.task = resume_task
             task = args.task
             if bundle.notes:
                 task = f"{bundle.notes}\n\n任务：{args.task}"
@@ -1826,6 +1997,15 @@ def main(argv: list[str] | None = None) -> int:
     longterm_parser.add_argument("--gap", default=None)
     longterm_parser.add_argument("--fix", default="")
 
+    pending_parser = sub.add_parser(
+        "pending", help="挂起队列：看 / 放行 / 驳回 / 恢复（L3 挂起后靠它或对话口令继续）"
+    )
+    pending_parser.add_argument("action", choices=["list", "show", "allow", "deny", "resume", "unpin"])
+    pending_parser.add_argument("request_id", nargs="?", type=int, default=None, help="挂起记录 ID")
+    pending_parser.add_argument("--status", default="pending", help="list：pending/approved/denied/expired/all")
+    pending_parser.add_argument("--by", default="user", help="决策人标记")
+    pending_parser.add_argument("--note", default="", help="备注")
+
     approval_parser_x = sub.add_parser(
         "approve", help="审批中心：待确认列表 / 一键放行 / 驳回（高危操作弹窗的同一份数据）"
     )
@@ -1972,6 +2152,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "approve":
         return _approve_command(cfg, args)
+    if args.cmd == "pending":
+        return _pending_command(cfg, args)
 
     if args.cmd == "evolve":
         return _evolve_command(args, cfg)

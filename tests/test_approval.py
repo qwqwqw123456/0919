@@ -74,3 +74,18 @@ def test_summarize_arguments_truncates():
     summary = summarize_arguments({"path": "/tmp/x", "payload": "y" * 200})
     assert "path='/tmp/x'" in summary
     assert "..." in summary
+
+
+def test_pending_digest_lists_only_pending(tmp_path) -> None:
+    store = ApprovalStore(tmp_path / "agent.db")
+    try:
+        first = store.create("host.sandbox_write_file", "L2", args_summary="path=/x", risk="L2", timeout=60)
+        second = store.create("host.sandbox_execute_bash", "L3", args_summary="command=rm", risk="L3", timeout=60)
+        store.decide(first["id"], True, by="t")
+        digest = store.pending_digest()
+        assert f"#{second['id']}" in digest
+        assert f"#{first['id']} " not in digest
+        store.decide(second["id"], True, by="t")
+        assert store.pending_digest() == ""
+    finally:
+        store.close()

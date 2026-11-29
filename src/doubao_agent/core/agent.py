@@ -18,6 +18,7 @@ from .journal import ToolJournal
 from .memory import MemoryStore
 from .permissions import PermissionPolicy
 from .trust import scope_of
+from .suspend import CURRENT_TASK, SuspendHalt
 from .planner import Plan, Planner
 from .recipe import RecipeStore
 from .session import SessionStore
@@ -521,13 +522,33 @@ class Agent:
         self._run_degraded = None
         status = "failed"
         summary = ""
+        suspended = False
+        result: dict[str, Any] = {}
+        token = CURRENT_TASK.set({"task": task, "session_id": session_id or ""})
         try:
-            result = await self._run(task, session_id, on_event, images=images)
+            try:
+                result = await self._run(task, session_id, on_event, images=images)
+            except SuspendHalt as halt:
+                # 高危动作挂起：本轮到此为止，进程可以退出，不占算力。
+                result = {
+                    "status": "suspended",
+                    "answer": halt.message,
+                    "pending_id": halt.pending.get("id"),
+                    "session_id": self._live_session_id or session_id or "",
+                }
+                suspended = True
             result = await self._mark_degraded(result, on_event)
             status = str(result.get("status") or "completed")
             summary = str(result.get("answer") or "")
             return result
         finally:
+            CURRENT_TASK.reset(token)
+            if suspended and self._live_session_id:
+                try:
+                    self.sessions.finish(self._live_session_id, summary, "suspended")
+                    self._live_session_id = None
+                except Exception:  # 收尾失败不能盖掉原始异常
+                    pass
             if self.working is not None:
                 self.working.end_session(status, summary)
             self._close_dangling_session()
@@ -1129,7 +1150,19 @@ class Agent:
         call = ToolCall(
             name=tool_name, arguments=arguments, call_id=call_id, cancel_event=self.cancel_event
         )
-        decision = await self.policy.authorize(spec, call)
+        try:
+            decision = await self.policy.authorize(spec, call)
+        except SuspendHalt as halt:
+            pending = halt.pending
+            self.audit.append(
+                session_id,
+                "permission",
+                tool=spec.name,
+                risk=spec.risk.value,
+                allowed=False,
+                reason=f"挂起 #{pending.get('id')}：对话确认后再执行",
+            )
+            raise
         self.audit.append(
             session_id,
             "permission",

@@ -32,6 +32,14 @@ CREATE TABLE IF NOT EXISTS trust_entries (
     last_ok INTEGER NOT NULL DEFAULT 1,
     UNIQUE(tool, scope)
 );
+
+-- 「同意，以后这个范围不用问我」：用户亲口钉的范围，优先于分数
+CREATE TABLE IF NOT EXISTS trust_pins (
+    tool TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    UNIQUE(tool, scope)
+);
 """
 
 _TRUST_KEYS = ("path", "file", "dir", "target", "url", "command", "cmd", "query")
@@ -83,7 +91,9 @@ class TrustStore:
         return entry
 
     def allow(self, tool: str, scope: str = "") -> tuple[bool, str]:
-        """样本够、分数过线、没有连续失败 → 可自动放行。"""
+        """样本够、分数过线、没有连续失败 → 可自动放行；用户钉过的范围直接放行。"""
+        if self.pinned(tool, scope):
+            return True, "用户钉过该范围（「以后不用问」）"
         entry = self.get(tool, scope)
         if entry is None:
             return False, "无历史样本"
@@ -107,6 +117,37 @@ class TrustStore:
             entry["score"] = round((entry["successes"] + 1) / (entry["samples"] + 2), 3)
             result.append(entry)
         return result
+
+    def pin(self, tool: str, scope: str = "", now: float | None = None) -> None:
+        """把「以后这个范围不用问我」落成一条固定规则（只作用于 L2，L3 仍要人点头）。"""
+        now = time.time() if now is None else now
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO trust_pins(tool, scope, created_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(tool, scope) DO UPDATE SET created_at = excluded.created_at",
+                (str(tool), str(scope), now),
+            )
+            self._conn.commit()
+
+    def pinned(self, tool: str, scope: str = "") -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM trust_pins WHERE tool = ? AND scope = ? LIMIT 1", (str(tool), str(scope))
+            ).fetchone()
+        return row is not None
+
+    def unpin(self, tool: str | None = None, scope: str | None = None) -> int:
+        with self._lock:
+            if tool and scope is not None:
+                cursor = self._conn.execute(
+                    "DELETE FROM trust_pins WHERE tool = ? AND scope = ?", (str(tool), str(scope))
+                )
+            elif tool:
+                cursor = self._conn.execute("DELETE FROM trust_pins WHERE tool = ?", (str(tool),))
+            else:
+                cursor = self._conn.execute("DELETE FROM trust_pins")
+            self._conn.commit()
+        return cursor.rowcount
 
     def reset(self, tool: str | None = None) -> int:
         with self._lock:

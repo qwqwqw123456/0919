@@ -78,6 +78,7 @@ class PermissionPolicy:
         rules: list[dict[str, Any] | PolicyRule] | None = None,
         deny: list[dict[str, Any]] | None = None,
         trust: Any = None,
+        permits: Any = None,
     ) -> None:
         try:
             self.mode = PermissionMode(mode)
@@ -85,6 +86,8 @@ class PermissionPolicy:
             self.mode = PermissionMode.GUARDED
         self.approver = approver
         self.trust = trust
+        # 对话式挂起恢复：批准后给「工具 + 参数指纹」发一次性授权，这里只花一次
+        self.permits = permits
         self.rules = [
             rule if isinstance(rule, PolicyRule) else PolicyRule.from_dict(rule)
             for rule in rules or []
@@ -109,6 +112,8 @@ class PermissionPolicy:
         rule = self._match_rule(spec, call)
         if rule is not None:
             return Decision(True, False, f"policy: {rule.reason}")
+        if self.permits is not None and self.permits.consume(spec.name, dict(call.arguments or {})):
+            return Decision(True, False, "resume: 一次性授权（对应挂起已被批准，用后即焚）")
 
         risk = spec.risk
         args = dict(call.arguments or {})

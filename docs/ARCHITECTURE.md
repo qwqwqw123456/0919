@@ -81,7 +81,8 @@ src/doubao_agent/
 │   ├── multimodal.py   # 附件入口：图片/视频抽帧+字幕/音频转写稿/截屏/OCR
 │   ├── a2a.py          # A2A 0.3.0 服务端：Agent Card + JSON-RPC（send/stream/get/cancel）
 │   ├── a2a_client.py   # A2A 客户端：白名单校验 + card/send/wait/cancel
-│   ├── approval.py     # 审批中心：待批落库 / 一次性 token / 等待与超时 / CLI+控制台同源
+│   ├── suspend.py      # 对话即控制台：L3 挂起落库 / 一次性授权 / 超时熔断 / 口令恢复
+│   ├── approval.py     # 审批中心（wait 模式）：待批落库 / 一次性 token / 等待与超时
 │   ├── trust.py        # 信任分：工具+参数范围历史成功率，达标自动放行 L2
 │   └── permissions.py  # 授权闸：规则预授权 → 信任分 → 弹窗兜底（超时拒绝）
 ├── providers/          # 模型供给（豆包宿主 host / OpenAI 兼容 / 本地 mock）

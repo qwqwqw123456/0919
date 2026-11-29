@@ -81,6 +81,7 @@ class Runtime:
     telemetry: Telemetry
     evolution: EvolutionStore | None = None
     trust: TrustStore | None = None
+    pending: Any = None  # 挂起任务 + 一次性授权（对话即控制台）
     voice: Any = None
     tree: TreeLedger | None = None
     # 正在运行的会话 → 该次运行专属的 Agent（取消只作用于对应会话）
@@ -205,7 +206,12 @@ class Runtime:
                 threshold=config.trust_threshold,
                 min_samples=config.trust_min_samples,
             )
-        policy = PermissionPolicy(config.permission_mode, approver, config.auto_approve, trust=trust)
+        from .core.suspend import PendingTaskStore
+
+        pending_tasks = PendingTaskStore(config.db_path)
+        policy = PermissionPolicy(
+            config.permission_mode, approver, config.auto_approve, trust=trust, permits=pending_tasks
+        )
         sessions = SessionStore(config.db_path)
         memory = MemoryStore(config.db_path)
         working = WorkingMemory(config.db_path)
@@ -288,6 +294,7 @@ class Runtime:
             telemetry=telemetry,
             evolution=evolution,
             trust=trust,
+            pending=pending_tasks,
         )
         if voice_src is not None:
             voice_src.bind_reply(runtime.voice_reply)
@@ -332,6 +339,8 @@ class Runtime:
         self.telemetry.close()
         if self.trust is not None:
             self.trust.close()
+        if self.pending is not None:
+            self.pending.close()
 
     async def reload_skills(self) -> int:
         """重新扫描技能目录并热更新工具注册表（新增/删除技能无需重启）。"""

@@ -111,6 +111,17 @@ class ApprovalStore:
             self._conn.commit()
         return self.get(request_id) or {}
 
+    def pending_digest(self, limit: int = 5) -> str:
+        """一行摘要，供每日汇报列出待批项（手机端读这一行就能回口令放行）。"""
+        rows = self.list("pending")[:limit]
+        if not rows:
+            return ""
+        parts = [
+            f"#{r['id']} {r['tool']}（剩 {max(0, int(r['expires_at'] - time.time()))}s）"
+            for r in rows
+        ]
+        return "｜".join(parts)
+
     async def wait(self, request_id: int, timeout: float | None = None, interval: float = 0.5) -> str:
         """阻塞到有人点、或超时。超时交给 _sweep 统一置 expired，返回 expired。"""
         started = time.time()

@@ -19,6 +19,7 @@
 | 自主目标层 | `core/autonomy.py` 四表（goals / goal_steps / autonomy_runs / capability_gaps）：目标台账、按“优先级高 + 最久没推进”选目标、待做步骤生成任务卡、会话 completed 记 advanced、连续 2 轮无进展置 blocked 并自动开能力缺口；`autonomy tick` 默认只出卡，`--execute` 才真跑（`tests/test_autonomy.py` 10 条） |
 | 能力自造（无人工） | `core/forge.py`：open 缺口 → 知识型技能草案 → 硬闸门（frontmatter / name / 正文长度 / 凭据模式 / 占位）→ 通过即 install 热加载 → 缺口自动置 fixed；同名不覆盖、失败只回收本次半成品；`evolve forge` 默认真转，`--dry-run` 预演；隔离库实测 1 缺口→1 技能（`tests/test_forge.py` 8 条） |
 | 信任分（人类智慧前置） | `core/trust.py`：按“工具 + 参数范围”记 successes/failures/streak，贝叶斯平滑分 `(s+1)/(n+2)`；样本 ≥8、分 ≥0.85、无连败才自动放行 **L2**，L3 永远人工；`permissions.py` 的 GUARDED 分支接入，理由写进审计（`tests/test_trust.py` 8 条） |
+| 对话式挂起恢复（无 UI 环境） | `core/suspend.py`：L3 撞上 → `pending_tasks` 落库（参数指纹+原任务）→ `SuspendHalt` → session=`suspended`、进程退出不占算力；下一句话是口令（同意/拒绝/放行 N）即决策，allow 发一次性授权后重跑，带「以后不用问」则钉进 `trust_pins`；超时 `sweep` 置 expired；`pending list/show/allow/deny/unpin`；Agent 级端到端见 `tests/test_suspend.py` 10 条 |
 | 审批弹窗（高危兜底） | `core/approval.py`：待批落库 + 一次性 token + 等待/超时置 expired；CLI `approve list/show/allow/deny`；控制台 `GET /api/approvals`（token 不下发）+ `POST /api/approvals/{id}` + 前端底部弹窗 3s 轮询（`tests/test_approval.py` 7 条） |
 | 触发与并发 | 控制台 `POST /api/run`、`/api/webhook`（令牌/HMAC 签名）、`/api/parallel`、`/api/schedules`；全局 `Semaphore(3)` 并发闸 |
 | 离线评估集 | `eval/golden/skills.json` 规则样例 + `eval/runner.py` 判定器，纳入 pytest 闸门；模型端到端样例占位 |

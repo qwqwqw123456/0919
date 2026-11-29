@@ -103,7 +103,8 @@ class Config:
     pipeline_deadline_seconds: float = 0.0  # 0=不限；一条任务走流水线的整体时限
     pipeline_only_risk: bool = True  # 只有高风险任务进三阶段，其余走单循环
     guard_abort_seconds: float = 1800.0  # 单次运行硬上限，0=关闭；防跑飞
-    approval_timeout: float = 300.0    # 高危操作等待人点确认的秒数；超时按拒绝处理
+    approval_timeout: float = 300.0    # wait 模式等待秒数 / suspend 模式挂起有效秒数；超时按拒绝处理
+    approval_mode: str = "suspend"    # suspend：挂起等对话口令（手机/云电脑）；wait：同步等控制台点击
     trust_enabled: bool = True         # 信任分：同类操作连续成功后可自动放行 L2
     trust_threshold: float = 0.85      # 自动放行所需信任分（0~1）
     trust_min_samples: int = 8         # 至少积累多少次结果才启用信任放行
@@ -261,6 +262,7 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.tool_cache_ttl = max(0.0, float(data.get("tool_cache_ttl", cfg.tool_cache_ttl)))
         cfg.tool_channel_concurrency = max(0, int(data.get("tool_channel_concurrency", cfg.tool_channel_concurrency)))
         cfg.approval_timeout = max(5.0, float(data.get("approval_timeout", cfg.approval_timeout)))
+        cfg.approval_mode = str(data.get("approval_mode", cfg.approval_mode) or "suspend").lower()
         cfg.trust_enabled = bool(data.get("trust_enabled", cfg.trust_enabled))
         cfg.trust_threshold = max(0.0, min(1.0, float(data.get("trust_threshold", cfg.trust_threshold))))
         cfg.trust_min_samples = max(1, int(data.get("trust_min_samples", cfg.trust_min_samples)))
@@ -370,6 +372,8 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.tool_channel_concurrency = max(
             0, int(os.environ["AGENT_TOOL_CHANNEL_CONCURRENCY"])
         )
+    if os.environ.get("AGENT_APPROVAL_MODE"):
+        cfg.approval_mode = os.environ["AGENT_APPROVAL_MODE"].lower()
     if os.environ.get("AGENT_APPROVAL_TIMEOUT"):
         cfg.approval_timeout = max(5.0, float(os.environ["AGENT_APPROVAL_TIMEOUT"]))
     if os.environ.get("AGENT_TRUST") is not None:
