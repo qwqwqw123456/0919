@@ -361,6 +361,51 @@ def _model_command(args: argparse.Namespace, cfg: Config) -> int:
     return 2
 
 
+def _probe_cache_command(args: argparse.Namespace, cfg: Config) -> int:
+    """对当前配置的通道发三次请求，测出缓存口径：整段逐字匹配，还是前缀增量匹配。
+
+    只在同一进程内连发，避免命中率被时间窗或别的请求干扰；输出只报数字与判定，不打印密钥。
+    """
+    import asyncio
+
+    from .core.usage import cached_tokens_of, classify_cache, cache_verdict_text
+    from .providers import build_provider
+
+    async def _run() -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
+        provider = build_provider(cfg.model, None, None)
+        pad = "缓存探针填充。" * max(1, int(args.pad))
+        system = "缓存探针系统提示。" + pad
+
+        async def call(messages: list[dict[str, Any]]) -> tuple[int, int]:
+            reply = await provider.complete(messages, [])
+            usage = reply.get("usage") or {}
+            return int(usage.get("prompt_tokens") or 0), cached_tokens_of(usage)
+
+        base = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": "只回一个字：好"},
+        ]
+        tail = [
+            {"role": "system", "content": system + "再补一句。"},
+            {"role": "user", "content": "只回一个字：好"},
+        ]
+        try:
+            first = await call(base)
+            same = await call(base)
+            prefix = await call(tail)
+        finally:
+            await provider.aclose()
+        return first, same, prefix
+
+    (p1, c1), (p2, c2), (p3, c3) = asyncio.run(_run())
+    print(f"首次请求      prompt={p1} cached={c1}")
+    print(f"同请求重发    prompt={p2} cached={c2}")
+    print(f"尾部改一句    prompt={p3} cached={c3}")
+    verdict = classify_cache(p2, c2, p3, c3)
+    print(f"判定：{cache_verdict_text(verdict)}")
+    return 0
+
+
 def _usage_command(args: argparse.Namespace, cfg: Config) -> int:
     """累计额度视图：已用 token / 余额，防止总额度被无声耗尽。"""
     quota = max(0, int(args.quota))
@@ -2137,6 +2182,11 @@ def main(argv: list[str] | None = None) -> int:
     t_export = tree_sub.add_parser("export", help="导出成图谱可吃的 EV/edges JSON")
     t_export.add_argument("--out", default="tree-export.json", help="输出路径")
 
+    probe_parser = sub.add_parser(
+        "probe-cache", help="缓存探针：判定当前通道是前缀缓存还是整段匹配，并报命中率"
+    )
+    probe_parser.add_argument("--pad", type=int, default=1200, help="系统提示填充段数（默认 1200）")
+
     usage_parser = sub.add_parser("usage", help="额度视图：累计 token 用量与总额度余额")
     usage_parser.add_argument("--quota", type=int, default=10_000_000, help="总额度 token（默认 1000 万）")
     usage_parser.add_argument("--detail", action="store_true", help="列出消耗最高的会话")
@@ -2187,6 +2237,9 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "json", False):
             argv.append("--json")
         return calibrate_main(argv)
+
+    if args.cmd == "probe-cache":
+        return _probe_cache_command(args, cfg)
 
     if args.cmd == "usage":
         return _usage_command(args, cfg)

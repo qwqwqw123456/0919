@@ -89,3 +89,18 @@ async def test_model_span_records_cache_hit(tmp_path) -> None:
         assert attrs["cache_hit_rate"] == 0.75
     finally:
         telemetry.close()
+
+
+def test_classify_cache_prefix_vs_exact_vs_none() -> None:
+    from doubao_agent.core.usage import cache_verdict_text, classify_cache
+
+    # 前缀缓存：尾部加一句仍命中
+    assert classify_cache(2000, 1900, 2010, 1500) == "prefix"
+    # 整段匹配：同请求命中，尾部加一句归零
+    assert classify_cache(2000, 1900, 2010, 0) == "exact"
+    # 没有缓存
+    assert classify_cache(2000, 0, 2010, 0) == "none"
+    # 没回报用量
+    assert classify_cache(0, 0, 0, 0) == "unknown"
+    assert "前缀" in cache_verdict_text("prefix")
+    assert "整段" in cache_verdict_text("exact")

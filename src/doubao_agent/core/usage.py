@@ -78,3 +78,38 @@ class UsageMeter:
             "max_calls": self.max_calls,
             "max_tokens": self.max_tokens,
         }
+
+
+def classify_cache(
+    exact_prompt: int,
+    exact_cached: int,
+    prefix_prompt: int,
+    prefix_cached: int,
+) -> str:
+    """按两次实测结果判定通道的缓存口径：none / exact / prefix。
+
+    - 同一请求重发都命中不到两成 → 视为没有可用的缓存；
+    - 重发命中、但尾部改一句就归零 → 只做整段逐字匹配；
+    - 尾部改一句仍有命中 → 前缀增量缓存可用。
+    判定只用实测数字，不做推断。
+    """
+    if exact_prompt <= 0:
+        return "unknown"
+    exact_rate = exact_cached / exact_prompt
+    if exact_rate < 0.2:
+        return "none"
+    if prefix_prompt > 0 and prefix_cached / prefix_prompt >= 0.2:
+        return "prefix"
+    return "exact"
+
+
+_VERDICTS = {
+    "prefix": "前缀增量缓存可用：稳住前缀（固定 system + 固定工具清单）就能吃到红利",
+    "exact": "只按整段逐字匹配命中：同一请求重复跑能省，多步 Agent 循环拿不到红利",
+    "none": "没有可用缓存：该通道不报或不启用缓存，省不了",
+    "unknown": "测不出（prompt token 为 0，通道没回报用量）",
+}
+
+
+def cache_verdict_text(verdict: str) -> str:
+    return _VERDICTS.get(verdict, f"未知判定：{verdict}")
