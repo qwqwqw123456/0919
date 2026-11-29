@@ -17,6 +17,7 @@
 | 守护自愈 | `daemon` 子进程退出按退避重启，SIGTERM 优雅收尾 |
 | 自进化 | `skill_usage` 用量台账、active→stale→archived 生命周期、pin 保护、配方蒸馏草案 |
 | 自主目标层 | `core/autonomy.py` 四表（goals / goal_steps / autonomy_runs / capability_gaps）：目标台账、按“优先级高 + 最久没推进”选目标、待做步骤生成任务卡、会话 completed 记 advanced、连续 2 轮无进展置 blocked 并自动开能力缺口；`autonomy tick` 默认只出卡，`--execute` 才真跑（`tests/test_autonomy.py` 10 条） |
+| 能力自造（无人工） | `core/forge.py`：open 缺口 → 知识型技能草案 → 硬闸门（frontmatter / name / 正文长度 / 凭据模式 / 占位）→ 通过即 install 热加载 → 缺口自动置 fixed；同名不覆盖、失败只回收本次半成品；`evolve forge` 默认真转，`--dry-run` 预演；隔离库实测 1 缺口→1 技能（`tests/test_forge.py` 8 条） |
 | 触发与并发 | 控制台 `POST /api/run`、`/api/webhook`（令牌/HMAC 签名）、`/api/parallel`、`/api/schedules`；全局 `Semaphore(3)` 并发闸 |
 | 离线评估集 | `eval/golden/skills.json` 规则样例 + `eval/runner.py` 判定器，纳入 pytest 闸门；模型端到端样例占位 |
 | 多模态输入 | `run --image/--attach/--screen/--ocr`：图片直传（≤5MB，OpenAI `image_url`）、视频 ffprobe 元信息 + ffmpeg 抽帧（≤4 帧，宽 ≤1280）+ 内嵌字幕抽取、音频读同名 `.txt/.srt/.vtt` 转写稿、X11 截屏、tesseract（chi_sim+eng）OCR；实测 LongCat-2.5 能直接读图与读帧 |

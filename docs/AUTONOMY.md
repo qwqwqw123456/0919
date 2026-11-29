@@ -43,6 +43,34 @@
 - **卡住怎么办**：连续 2 轮无进展 → 目标置 `blocked` 并自动开一条能力缺口；blocked 不再自动硬跑，等人恢复。
 - **收口**：所有步骤都 verified 或显式 `done` → 目标置 `done`、进度 100%。
 
+## 能力自造闭环（全自动，无人工审核）
+
+`evolve forge`：把 open 缺口自动变成可加载技能，跑完硬闸门就转正。
+
+```
+capability_gaps(open)
+  → forge_skill：生成知识型 SKILL.md（症状 / 处置 / 验收 / 边界）
+  → evaluate_draft：硬规则闸门（frontmatter、name 合规、正文 ≥120 字、无凭据模式、无占位）
+  → promote_draft：装进 skills_dir 并热加载；同名已存在不覆盖；失败自动回收半成品
+  → store.resolve_gap：缺口置 fixed
+```
+
+闸门四条都是可判真假的规则，不是模型自评：
+
+1. frontmatter 必有 `name` / `description`，`name` 只许小写字母数字与连字符；
+2. 正文 ≥120 字，不许 TODO / 待补；
+3. 出现 `sk-` / `AKIA` / `ghp_` / `Bearer <长串>` 直接拒；
+4. 安装失败只回收“本次新建”的目录，已有安装永不被误删。
+
+实测（隔离库与临时技能目录，无人工介入）：
+
+```
+目标 #1 连续两轮无进展 → blocked，自动开缺口 #1
+evolve forge → 生成 1｜转正 1｜拒绝 0｜跳过 0
+autonomy gaps → 没有待修的能力缺口
+skills/ → gap-1 已装载
+```
+
 ## 命令
 
 ```bash
@@ -57,13 +85,15 @@ doubao-agent autonomy gaps [--status all]
 doubao-agent autonomy resolve 3
 doubao-agent autonomy status
 doubao-agent autonomy pause|resume|drop 1
+doubao-agent evolve forge              # 缺口 → 技能草案 → 闸门 → 自动转正（默认真转，无人工审核）
+doubao-agent evolve forge --dry-run    # 只生成草案，看闸门结果
 ```
 
 ## 边界（刻意保守）
 
 - **默认预演**：`tick` 不执行，只出任务卡；`--execute` 才真跑。避免后台进程无人看守烧预算。
 - **不自己调模型做决策**：选目标和出任务卡是规则，不需要额外推理调用；需要拆解时由被跑的那次会话里 pipeline 完成。
-- **不自动改代码**：能力缺口只登记，不触发生成补丁；升级动作仍走每日体系升级任务，由人看结果。
+- **自动造知识技能，不自动造可执行代码**：缺口 → 知识技能草案 → 闸门 → 转正已全自动（`evolve forge`），没有人工审批；可执行的脚本技能不自动装载，只留草案（跑错会伤环境）。
 - **blocked 不硬跑**：连续两轮无进展就停，防止“跑得多、进得少”的假勤奋。
 - **只升不降的进度是假的**：`advanced` 固定 +10，只有全部步骤 verified 才到 100，不做百分比美化。
 
@@ -71,5 +101,5 @@ doubao-agent autonomy pause|resume|drop 1
 
 1. `tick` 接调度：每天定时 `plan()`，把任务卡推给用户或自动 `--execute`（需预算上限）。
 2. 目标来源自动化：从画像 / 长期记忆里的“长期目标”自动建目标，不用手写。
-3. 自主选题：运行失败 → 缺口聚类 → 直接生成“升级步骤”挂到体系目标，形成“干活→缺口→升级”闭环。
+3. 自主选题升级：缺口聚类后直接挂成目标的步骤（forge 已打通“缺口→造技能”，还差“缺口→造代码改动”）。
 4. 多目标调度：按截止时间与依赖排序，而不是只按优先级。

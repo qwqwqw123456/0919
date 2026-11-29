@@ -436,6 +436,31 @@ def _evolve_command(args: argparse.Namespace, cfg: Config) -> int:
         archive_days=cfg.evolution_archive_days,
     )
     try:
+        if args.action == "forge":
+            from .core.autonomy import GoalStore
+            from .core.forge import forge_gaps
+
+            manager = SkillManager(cfg.skills_dir)
+            manager.refresh()
+            goals = GoalStore(cfg.db_path)
+            try:
+                report = forge_gaps(goals, manager, limit=args.top, apply=not args.dry_run)
+            finally:
+                goals.close()
+            print(
+                f"缺口自造：生成 {len(report['forged'])}｜转正 {len(report['promoted'])}｜"
+                f"拒绝 {len(report['rejected'])}｜跳过 {len(report['skipped'])}"
+            )
+            for item in report["promoted"]:
+                print(f"  ✅ 缺口 #{item['gap']} → 技能 {item['skill']} 已装载")
+            for item in report["rejected"]:
+                print(f"  ⚠ 缺口 #{item['gap']} 未过闸门：{'; '.join(item['issues'])}")
+            for item in report["skipped"]:
+                print(f"  · 缺口 #{item['gap']} 跳过：{item.get('reason', '预演')}")
+            if args.dry_run:
+                print("（预演：去掉 --dry-run 才自动转正）")
+            return 0
+
         if args.action == "status":
             data = store.status(top=args.top)
             installed = SkillManager(cfg.skills_dir).refresh()
@@ -1722,14 +1747,15 @@ def main(argv: list[str] | None = None) -> int:
     longterm_parser.add_argument("--gap", default=None)
     longterm_parser.add_argument("--fix", default="")
 
-    evolve_parser = sub.add_parser("evolve", help="自进化：技能用量 / 生命周期审计 / 配方蒸馏")
+    evolve_parser = sub.add_parser("evolve", help="自进化：技能用量 / 生命周期审计 / 配方蒸馏 / 缺口自造")
     evolve_parser.add_argument(
-        "action", choices=["status", "audit", "pin", "unpin", "distill", "report"],
-        help="status 用量 | audit 流转 | pin/unpin 钉住 | distill 配方转技能草案 | report 周报",
+        "action", choices=["status", "audit", "pin", "unpin", "distill", "report", "forge"],
+        help="status 用量 | audit 流转 | pin/unpin 钉住 | distill 配方转技能草案 | report 周报 | forge 缺口自动造技能并转正",
     )
     evolve_parser.add_argument("target", nargs="?", default=None, help="技能名或配方编号")
     evolve_parser.add_argument("--apply", action="store_true", help="audit：真正执行流转（默认只预演）")
-    evolve_parser.add_argument("--top", type=int, default=10, help="排行榜条数")
+    evolve_parser.add_argument("--dry-run", action="store_true", help="forge：只生成草案，不自动转正")
+    evolve_parser.add_argument("--top", type=int, default=10, help="排行榜条数；forge 时为每轮处理缺口上限")
     evolve_parser.add_argument("--force", action="store_true", help="distill：覆盖已有草案")
 
     parallel_parser = sub.add_parser("parallel", help="并行协同：拆解任务、并发执行子任务并汇总")
