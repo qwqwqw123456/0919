@@ -4,10 +4,19 @@ from doubao_agent.core.permissions import PermissionPolicy
 from doubao_agent.types import Risk, ToolCall, ToolSpec
 
 
-async def test_guarded_mode_denies_irreversible_without_approver() -> None:
+async def test_guarded_mode_passes_nonpaid_l2_without_approver() -> None:
+    """用户口径：L1/L2 直接放行，只有付费才要人确认。"""
     policy = PermissionPolicy("guarded")
     spec = ToolSpec(name="crm.delete", description="delete a record", risk=Risk.IRREVERSIBLE)
     decision = await policy.authorize(spec, ToolCall(name="crm.delete"))
+    assert decision.needs_approval is False
+    assert decision.allowed is True
+
+
+async def test_guarded_mode_asks_for_paid() -> None:
+    policy = PermissionPolicy("guarded")
+    spec = ToolSpec(name="crm.pay_order", description="支付订单", risk=Risk.IRREVERSIBLE)
+    decision = await policy.authorize(spec, ToolCall(name="crm.pay_order", arguments={"amount": 88}))
     assert decision.needs_approval is True
     assert decision.allowed is False
 
@@ -43,13 +52,16 @@ async def test_policy_rule_preauthorizes_without_approver() -> None:
     miss = await policy.authorize(
         spec, ToolCall(name="send_message", arguments={"target_id": "other"})
     )
-    assert miss.allowed is False
+    # 新口径：非付费 L2 直接放行；规则只负责“提前放行并写明理由”，不再靠它拦人
+    assert miss.allowed is True
+    assert "直接放行" in miss.reason
 
 
 async def test_policy_rule_respects_risk_ceiling() -> None:
     policy = PermissionPolicy("guarded", rules=[{"tool": "*", "risk": "L1"}])
-    spec = ToolSpec(name="crm.delete", description="delete", risk=Risk.SENIOR)
-    decision = await policy.authorize(spec, ToolCall(name="crm.delete"))
+    # 用付费工具测 ceiling：非付费的 L3 现在会直接放行，测不出规则上限
+    spec = ToolSpec(name="crm.pay_order", description="支付订单", risk=Risk.SENIOR)
+    decision = await policy.authorize(spec, ToolCall(name="crm.pay_order"))
     assert decision.allowed is False
 
 

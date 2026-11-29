@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass, field
 from enum import Enum
 from fnmatch import fnmatchcase
@@ -68,6 +70,48 @@ class PolicyRule:
         return all(call.arguments.get(key) == value for key, value in self.arguments.items())
 
 
+_PAID_NAME = re.compile(
+    r"(?:^|[._\-/])(pay|payment|payments|prepay|checkout|purchase|subscribe|recharge|billing|charge|refund)(?:$|[._\-/])"
+)
+_PAID_TAGS = frozenset({"paid", "payment", "billing", "purchase", "checkout", "paid_api"})
+_PAID_CN = ("支付", "付款", "付费", "下单", "购买", "充值", "订阅", "续费", "计费", "结算", "扣费", "退款")
+_PAID_EN_DESC = ("payment", "checkout", "purchase", "billing", "subscribe", "recharge", "place order", "paywall")
+_PAID_AMOUNT_KEYS = ("amount", "price", "total", "cost", "spend", "fee")
+
+
+def is_paid_tool(spec: ToolSpec, call: ToolCall | None = None, extra: tuple[str, ...] | list[str] = ()) -> bool:
+    """唯一高危口径：是不是要花钱的动作。
+
+    人定的规则：L1 / L2 直接放行，只有付费必须人点头（不论金额）。
+    所以判定要保守：名字、tag、描述、参数金额任一命中就算付费。
+    """
+    tags = {str(tag).lower() for tag in (spec.tags or ())}
+    if tags & _PAID_TAGS:
+        return True
+    if spec.name in set(extra or ()):
+        return True
+    if _PAID_NAME.search(str(spec.name).lower()):
+        return True
+    blob = f"{spec.name} {spec.description}".lower()
+    if any(word in blob for word in _PAID_EN_DESC):
+        return True
+    if any(word in str(spec.description or "") for word in _PAID_CN):
+        return True
+    args = dict((call.arguments if call is not None else {}) or {})
+    if args.get("paid") is True:
+        return True
+    for key in _PAID_AMOUNT_KEYS:
+        value = args.get(key)
+        if value is None:
+            continue
+        try:
+            if float(value) > 0:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
 class PermissionPolicy:
     """Reversibility-based gating plus explicit preauthorization rules."""
 
@@ -79,6 +123,7 @@ class PermissionPolicy:
         deny: list[dict[str, Any]] | None = None,
         trust: Any = None,
         permits: Any = None,
+        paid_tools: list[str] | None = None,
     ) -> None:
         try:
             self.mode = PermissionMode(mode)
@@ -88,6 +133,8 @@ class PermissionPolicy:
         self.trust = trust
         # 对话式挂起恢复：批准后给「工具 + 参数指纹」发一次性授权，这里只花一次
         self.permits = permits
+        # 显式付费工具名单（配置里可加），与关键词判定取并集
+        self.paid_tools = tuple(str(name) for name in (paid_tools or []))
         self.rules = [
             rule if isinstance(rule, PolicyRule) else PolicyRule.from_dict(rule)
             for rule in rules or []
@@ -122,20 +169,19 @@ class PermissionPolicy:
                 and args.get("sudo") is not True:
             risk = Risk.REVERSIBLE
 
+        # 唯一高危口径：付费。L1 可逆写、L2 不可逆写都直接跑；
+        # 只要要花钱（工具名/tag/描述/参数金额任一命中），一律走人确认。
+        paid = is_paid_tool(spec, call, self.paid_tools)
+
         if self.mode is PermissionMode.AUTO:
-            if risk is Risk.SENIOR:
-                return await self._ask(spec, call, "L3 高危操作")
-            return Decision(True, False, "auto")
+            if paid:
+                return await self._ask(spec, call, "L3 付费动作（唯一高危，必须人确认）")
+            return Decision(True, False, f"auto: 非付费直接放行（原 {risk.value}）")
 
         if self.mode is PermissionMode.GUARDED:
-            if risk in (Risk.IRREVERSIBLE, Risk.SENIOR):
-                # 只有 L2 可逆操作能被信任分自动放行；L3 永远要人点一次。
-                if risk is Risk.IRREVERSIBLE and self.trust is not None:
-                    allowed, why = self.trust.allow(spec.name, scope_of(dict(call.arguments or {})))
-                    if allowed:
-                        return Decision(True, False, f"trust: {why}")
-                return await self._ask(spec, call, f"{risk.value} 不可逆操作")
-            return Decision(True, False, "guarded")
+            if paid:
+                return await self._ask(spec, call, "L3 付费动作（唯一高危，必须人确认）")
+            return Decision(True, False, f"guarded: L1/L2 直接放行（原 {risk.value}，唯一 L3 是付费）")
 
         # MANUAL
         if risk is Risk.READ:

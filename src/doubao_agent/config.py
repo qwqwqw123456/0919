@@ -108,6 +108,7 @@ class Config:
     trust_enabled: bool = True         # 信任分：同类操作连续成功后可自动放行 L2
     trust_threshold: float = 0.85      # 自动放行所需信任分（0~1）
     trust_min_samples: int = 8         # 至少积累多少次结果才启用信任放行
+    paid_tools: list[str] = field(default_factory=list)  # 显式付费工具名（与关键词判定取并集）
     guard_warn_tokens: int = 500_000  # 单次运行 token 超此值只告警不拦
     calibration_sample_rate: float = 0.1  # 分流标定采样率：按此比例落任务原文供离线回放
     skills_dir: Path = field(
@@ -266,6 +267,7 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.trust_enabled = bool(data.get("trust_enabled", cfg.trust_enabled))
         cfg.trust_threshold = max(0.0, min(1.0, float(data.get("trust_threshold", cfg.trust_threshold))))
         cfg.trust_min_samples = max(1, int(data.get("trust_min_samples", cfg.trust_min_samples)))
+        cfg.paid_tools = [str(name) for name in (data.get("paid_tools") or []) if str(name).strip()]
         cfg.skills_dir = Path(data.get("skills_dir", cfg.workspace / "skills"))
         cfg.context_limit = max(4, int(data.get("context_limit", cfg.context_limit)))
         cfg.context_model_summary = bool(

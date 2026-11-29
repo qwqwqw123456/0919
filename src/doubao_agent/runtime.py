@@ -210,7 +210,12 @@ class Runtime:
 
         pending_tasks = PendingTaskStore(config.db_path)
         policy = PermissionPolicy(
-            config.permission_mode, approver, config.auto_approve, trust=trust, permits=pending_tasks
+            config.permission_mode,
+            approver,
+            config.auto_approve,
+            trust=trust,
+            permits=pending_tasks,
+            paid_tools=config.paid_tools,
         )
         sessions = SessionStore(config.db_path)
         memory = MemoryStore(config.db_path)

@@ -58,32 +58,33 @@ def test_scope_of_path_and_command():
     assert scope_of({}) == "any"
 
 
-def test_policy_auto_allows_trusted_l2(store):
-    for _ in range(6):
-        store.record("tool.write", "path:/home/user", True)
+def test_policy_l2_passes_without_any_trust(store):
+    """新口径：L1/L2 直接放行，不需要先攒信任分。"""
     policy = PermissionPolicy("guarded", approver=None, trust=store)
     spec = ToolSpec(name="tool.write", description="写文件", risk=Risk.IRREVERSIBLE, input_schema={})
     call = ToolCall(name="tool.write", arguments={"path": "/home/user/a.txt"})
     decision = asyncio.run(policy.authorize(spec, call))
     assert decision.allowed
-    assert decision.reason.startswith("trust:")
+    assert "直接放行" in decision.reason
 
 
-def test_policy_l3_still_needs_human(store):
-    for _ in range(10):
-        store.record("tool.danger", "path:/home/user", True)
+def test_policy_nonpaid_l3_also_passes(store):
+    """系统级但非付费：按用户口径不再拦，直接放行（L3 只留给付费）。"""
     policy = PermissionPolicy("guarded", approver=None, trust=store)
-    spec = ToolSpec(name="tool.danger", description="高危", risk=Risk.SENIOR, input_schema={})
-    call = ToolCall(name="tool.danger", arguments={"path": "/home/user/a.txt"})
+    spec = ToolSpec(name="host.sudo_install", description="系统安装", risk=Risk.SENIOR, input_schema={})
+    call = ToolCall(name="host.sudo_install", arguments={"path": "/usr/local/bin"})
     decision = asyncio.run(policy.authorize(spec, call))
-    assert not decision.allowed, "L3 不允许被信任分自动放行"
-    assert decision.needs_approval
+    assert decision.allowed
+    assert "直接放行" in decision.reason
 
 
-def test_policy_l2_without_trust_asks(store):
+def test_policy_paid_always_asks(store):
+    """唯一必须人点头的：付费。信任分再高也不放行。"""
+    for _ in range(10):
+        store.record("pay.order", "any", True)
     policy = PermissionPolicy("guarded", approver=None, trust=store)
-    spec = ToolSpec(name="tool.write", description="写文件", risk=Risk.IRREVERSIBLE, input_schema={})
-    call = ToolCall(name="tool.write", arguments={"path": "/home/user/a.txt"})
+    spec = ToolSpec(name="pay.order", description="支付订单", risk=Risk.READ, input_schema={})
+    call = ToolCall(name="pay.order", arguments={"amount": 1})
     decision = asyncio.run(policy.authorize(spec, call))
     assert not decision.allowed
-    assert "未配置审批人" in decision.reason
+    assert "付费" in decision.reason

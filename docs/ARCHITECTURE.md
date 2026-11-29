@@ -83,8 +83,8 @@ src/doubao_agent/
 │   ├── a2a_client.py   # A2A 客户端：白名单校验 + card/send/wait/cancel
 │   ├── suspend.py      # 对话即控制台：L3 挂起落库 / 一次性授权 / 超时熔断 / 口令恢复
 │   ├── approval.py     # 审批中心（wait 模式）：待批落库 / 一次性 token / 等待与超时
-│   ├── trust.py        # 信任分：工具+参数范围历史成功率，达标自动放行 L2
-│   └── permissions.py  # 授权闸：规则预授权 → 信任分 → 弹窗兜底（超时拒绝）
+│   ├── trust.py        # 信任分（观测项）：工具+参数范围历史成功率，不再参与放行
+│   └── permissions.py  # 授权闸：规则预授权 → 一次性恢复授权 → 付费闸（唯一 L3）
 ├── providers/          # 模型供给（豆包宿主 host / OpenAI 兼容 / 本地 mock）
 ├── server/
 │   ├── app.py          # 本地控制台（工具列表、审计流、会话状态）

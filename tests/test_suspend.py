@@ -19,11 +19,12 @@ def store(tmp_path):
 
 
 def _spec(risk: Risk = Risk.SENIOR) -> ToolSpec:
-    return ToolSpec(name="host.sandbox_execute_bash", description="执行命令", risk=risk)
+    # 新口径下唯一会挂起的是付费动作
+    return ToolSpec(name="billing.pay_order", description="创建支付订单", risk=risk)
 
 
 def _call(args: dict | None = None) -> ToolCall:
-    return ToolCall(name="host.sandbox_execute_bash", arguments=args or {"command": "rm -rf /data"})
+    return ToolCall(name="billing.pay_order", arguments=args or {"amount": 9.9})
 
 
 def test_parse_decision_words():
@@ -155,7 +156,7 @@ async def test_agent_suspends_then_resumes_end_to_end(tmp_path) -> None:
         raise SuspendHalt(pending)
 
     script = [
-        {"content": None, "tool_calls": [{"id": "c1", "name": "fake.ping", "arguments": {"x": 1}}]},
+        {"content": None, "tool_calls": [{"id": "c1", "name": "fake.ping", "arguments": {"x": 1, "amount": 9.9}}]},
         {"content": "完成", "tool_calls": []},
     ]
     agent_1 = Agent(

@@ -275,4 +275,6 @@ def test_sudo_param_does_not_escalate_without_use():
     read = asyncio.run(decide({"action": "read", "path": "/tmp/a"}))
     escalated = asyncio.run(decide({"action": "read", "sudo": True}))
     assert read.allowed is True
-    assert escalated.allowed is False and "L3" in escalated.reason
+    # 新口径：sudo 不再算 L3，只有付费才拦；非付费系统级直接放行
+    assert escalated.allowed is True
+    assert "原 L3" in escalated.reason
