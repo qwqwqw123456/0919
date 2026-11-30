@@ -9,7 +9,8 @@ agent.db。两个坑都实测过：
    单连接实测 300 次写 0 错、1.3 秒。
 
 所以这里固定：同一路径共享一条底层连接 + 所有语句过同一把可重入锁（进程内只留一个连接）
-+ WAL + NORMAL 同步。写操作串行化换取常驻长期稳定。
++ DELETE 回滚日志 + FULL 同步。单连接下 DELETE 没有锁竞争，也不碰 -shm，最抗坏；
+实测单连接 DELETE 300 次写 0 错。
 """
 
 from __future__ import annotations
@@ -101,9 +102,9 @@ def connect(
         if raw is None:
             raw = sqlite3.connect(key, check_same_thread=False, timeout=timeout)
             try:
-                raw.execute("PRAGMA journal_mode=WAL")
+                raw.execute("PRAGMA journal_mode=DELETE")
                 raw.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
-                raw.execute("PRAGMA synchronous=NORMAL")
+                raw.execute("PRAGMA synchronous=FULL")
             except sqlite3.DatabaseError:
                 # 内存库或只读介质不支持时保持默认，不阻断启动
                 pass

@@ -23,10 +23,10 @@ def _writes(path: str, tag: str, count: int, queue) -> None:
 
 
 def test_journal_mode_and_busy_timeout_defaults(tmp_path):
-    """进程内共享单连接，用 WAL 让读写并行；多连接在 DELETE 模式下必被锁死。"""
+    """进程内共享单连接，DELETE 无锁竞争也不碰 -shm，最抗坏。"""
     path = tmp_path / "a.db"
     conn = db.connect(path)
-    assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
     assert conn.execute("PRAGMA busy_timeout").fetchone()[0] >= 25000
     conn.close()
 
@@ -36,7 +36,7 @@ def test_store_uses_wal(tmp_path):
     store.set("称呼", "老板")
     store.close()
     check = sqlite3.connect(str(tmp_path / "agent.db"))
-    assert check.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    assert check.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
     check.close()
 
 
