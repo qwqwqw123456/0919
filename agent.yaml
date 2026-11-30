@@ -37,7 +37,8 @@ skills_dir: /home/user/agent-state/skills
 context_limit: 40  # 40 条才压缩：保住早期口径，压太早会丢前情（24 条实测容易忘事）
 scheduler_enabled: true
 autopilot_enabled: true      # 常驻自主推进：serve 自己挑目标往下走
-autopilot_interval: 60.0     # 实测节拍，稳定后可调回 300
+autopilot_interval: 180.0    # 走完一轮才睡，实测 3 分钟节拍够用
+autopilot_step_timeout: 900.0 # 单步硬上限：无人值守不许一步挂死
 scheduler_interval: 30
 max_steps: 0
 max_calls: 0

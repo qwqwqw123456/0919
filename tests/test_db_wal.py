@@ -22,7 +22,8 @@ def _writes(path: str, tag: str, count: int, queue) -> None:
     queue.put((tag, errors))
 
 
-def test_wal_and_busy_timeout_defaults(tmp_path):
+def test_journal_mode_and_busy_timeout_defaults(tmp_path):
+    """进程内共享单连接，用 WAL 让读写并行；多连接在 DELETE 模式下必被锁死。"""
     path = tmp_path / "a.db"
     conn = db.connect(path)
     assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"

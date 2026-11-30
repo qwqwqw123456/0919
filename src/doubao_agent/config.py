@@ -140,7 +140,8 @@ class Config:
     background_concurrency: int = 2   # 后台（cron）并发上限；前台手动任务单独走，不排队
     autonomy_slim_tools: bool = True    # 自主推进只挂宿主增量工具（见 autonomy_mcp_prefixes），不挂与本地重复的 sandbox_*
     autopilot_enabled: bool = True     # 常驻自主推进：serve 里按间隔自己挑目标往下走
-    autopilot_interval: float = 300.0  # 自主推进节拍（秒）；前台有任务时让路
+    autopilot_interval: float = 300.0
+    autopilot_step_timeout: float = 900.0  # 自主推进节拍（秒）；前台有任务时让路
     repair_rounds: int = 1             # 规划执行失败时允许模型修正参数的轮数
     tool_retries: int = 1              # 工具失败后按策略重试的次数（仅幂等工具）
     tool_rate_limits: dict[str, int] = field(default_factory=dict)  # 按来源的每分钟调用上限
