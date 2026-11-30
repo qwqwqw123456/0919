@@ -139,6 +139,8 @@ class Config:
     # 无人值守预算：超了不停摆，停在下一次可续的检查点（手动跑不设此闸，只记账）
     background_concurrency: int = 2   # 后台（cron）并发上限；前台手动任务单独走，不排队
     autonomy_slim_tools: bool = True    # 自主推进只挂宿主增量工具（见 autonomy_mcp_prefixes），不挂与本地重复的 sandbox_*
+    autopilot_enabled: bool = True     # 常驻自主推进：serve 里按间隔自己挑目标往下走
+    autopilot_interval: float = 300.0  # 自主推进节拍（秒）；前台有任务时让路
     repair_rounds: int = 1             # 规划执行失败时允许模型修正参数的轮数
     tool_retries: int = 1              # 工具失败后按策略重试的次数（仅幂等工具）
     tool_rate_limits: dict[str, int] = field(default_factory=dict)  # 按来源的每分钟调用上限
@@ -323,6 +325,8 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.autonomy_max_calls = max(0, int(data.get("autonomy_max_calls", cfg.autonomy_max_calls)))
         cfg.autonomy_max_tokens = max(0, int(data.get("autonomy_max_tokens", cfg.autonomy_max_tokens)))
         cfg.autonomy_slim_tools = bool(data.get("autonomy_slim_tools", cfg.autonomy_slim_tools))
+        cfg.autopilot_enabled = bool(data.get("autopilot_enabled", cfg.autopilot_enabled))
+        cfg.autopilot_interval = max(30.0, float(data.get("autopilot_interval", cfg.autopilot_interval)))
         cfg.repair_rounds = max(0, int(data.get("repair_rounds", cfg.repair_rounds)))
         cfg.tool_retries = max(0, int(data.get("tool_retries", cfg.tool_retries)))
         limits = data.get("tool_rate_limits")

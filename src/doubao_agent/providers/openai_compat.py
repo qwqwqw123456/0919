@@ -100,12 +100,27 @@ class OpenAICompatProvider:
         timeout = self.policy.httpx_timeout("model") if self.policy is not None else None
         last: Exception | None = None
         started = time.perf_counter()
+        # 常驻进程里连接池会被宿主代理掐死（复用即 ReadTimeout）。这里按请求独立建连接：
+        # 多一次 TLS 握手的代价（~0.3s）换掉"整个任务等 90s 才失败"，长驻场景划算。
+        live = self._client
+        temp = None
+        if self._client_kw is not None:
+            temp = httpx.AsyncClient(**self._client_kw)
+            live = temp
+        try:
+            return await self._complete_with(live, payload, timeout, attempts, net, started)
+        finally:
+            if temp is not None:
+                await temp.aclose()
+
+    async def _complete_with(self, live, payload, timeout, attempts, net, started):
+        last: Exception | None = None
         for attempt in range(attempts):
             try:
                 kwargs: dict[str, Any] = {"json": payload}
                 if timeout is not None:
                     kwargs["timeout"] = timeout
-                response = await self._client.post("/chat/completions", **kwargs)
+                response = await live.post("/chat/completions", **kwargs)
                 if response.status_code >= 400:
                     retryable = net is not None and response.status_code in net.retry_status
                     # 用异常把状态码带上，避免上层只能看字符串

@@ -205,6 +205,28 @@ async def _run_scheduler(runtime: Runtime, bus: EventBus) -> None:
             task.cancel()
 
 
+async def _run_autopilot(runtime: Runtime, bus: EventBus) -> None:
+    """常驻自主推进：按节拍挑目标往下走，前台有人等着就让路。"""
+    from ..core.autopilot import step_once
+
+    while True:
+        try:
+            if getattr(runtime, "foreground", 0) == 0:
+                out = await step_once(runtime, hook=bus.publish)
+                if out.get("verdict"):
+                    print(
+                        f"[autopilot] goal #{out.get('goal')} {out.get('verdict')} "
+                        f"progress={out.get('progress')}% session={out.get('session_id')}",
+                        flush=True,
+                    )
+        except Exception as exc:  # noqa: BLE001 - 自主循环不能因为一轮失败就死
+            import traceback
+
+            print(f"[autopilot] failed: {type(exc).__name__}: {exc}", flush=True)
+            traceback.print_exc()
+        await asyncio.sleep(max(30.0, float(runtime.config.autopilot_interval)))
+
+
 def create_app(config: Config) -> FastAPI:
     state: dict[str, Runtime] = {}
     bus = EventBus()
@@ -224,6 +246,9 @@ def create_app(config: Config) -> FastAPI:
         scheduler_task = None
         watcher_task = None
         fresh_task = asyncio.create_task(_run_tree_fresh(runtime))
+        autopilot_task = None
+        if getattr(runtime.config, "autopilot_enabled", False):
+            autopilot_task = asyncio.create_task(_run_autopilot(runtime, bus))
         if runtime.config.scheduler_enabled:
             scheduler_task = asyncio.create_task(_run_scheduler(runtime, bus))
         if runtime.config.watch_enabled:
@@ -233,6 +258,8 @@ def create_app(config: Config) -> FastAPI:
         finally:
             for task in list(_bg_tasks):
                 task.cancel()
+            if autopilot_task is not None:
+                autopilot_task.cancel()
             if scheduler_task is not None:
                 scheduler_task.cancel()
             if watcher_task is not None:
