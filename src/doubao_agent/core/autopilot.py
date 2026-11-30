@@ -60,24 +60,38 @@ async def step_once(runtime: Any, hook: Any = None) -> dict[str, Any]:
         )
     except asyncio.TimeoutError:
         reason = f"单步超时 {int(step_timeout)}s，已放弃本轮"
-        store.record(
+        stopped = store.record(
             goal["id"],
             "no_progress",
             summary=reason,
             session_id="",
             step_id=task.get("step_id"),
         )
-        return {"goal": goal["id"], "verdict": "no_progress", "error": reason}
+        return {
+            "goal": goal["id"],
+            "goal_status": stopped["status"],
+            "progress": stopped["progress"],
+            "verdict": "no_progress",
+            "session_id": "",
+            "error": reason,
+        }
     except Exception as exc:  # noqa: BLE001 - 跑挂了也要留账，不能白烧
         reason = f"本轮异常中止：{type(exc).__name__}: {str(exc)[:200]}"
-        store.record(
+        stopped = store.record(
             goal["id"],
             "no_progress",
             summary=reason,
             session_id="",
             step_id=task.get("step_id"),
         )
-        return {"goal": goal["id"], "verdict": "no_progress", "error": reason}
+        return {
+            "goal": goal["id"],
+            "goal_status": stopped["status"],
+            "progress": stopped["progress"],
+            "verdict": "no_progress",
+            "session_id": "",
+            "error": reason,
+        }
 
     verdict = judge(result, runtime)
     updated = store.record(
