@@ -5,6 +5,7 @@ import asyncio
 import glob
 import json
 import os
+from urllib.parse import urlsplit
 import subprocess
 from pathlib import Path
 import signal
@@ -1005,7 +1006,7 @@ def _audit_command(args: argparse.Namespace, cfg: Config) -> int:
     return 1 if failed else 0
 
 
-def _package_env() -> dict[str, str]:
+def _package_env(cfg: Config | None = None) -> dict[str, str]:
     """守护子进程的导入环境：把本包所在的父目录并进 PYTHONPATH。"""
     env = dict(os.environ)
     root = str(Path(__file__).resolve().parent.parent)
@@ -1013,6 +1014,7 @@ def _package_env() -> dict[str, str]:
     if root not in parts:
         parts.insert(0, root)
     env["PYTHONPATH"] = os.pathsep.join(parts)
+
     return env
 
 
@@ -1043,7 +1045,7 @@ def _daemon_command(args: argparse.Namespace, cfg: Config) -> int:
             cwd=str(cfg.workspace),
             # 子进程 cwd 在 workspace 里，源码包不在 sys.path 时 `-m doubao_agent.daemon` 会直接
             # ModuleNotFoundError 掉，日志都来不及写；这里把包根显式塞进 PYTHONPATH。
-            env=_package_env(),
+            env=_package_env(cfg),
             start_new_session=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

@@ -149,8 +149,16 @@ async def _run_scheduler(runtime: Runtime, bus: EventBus) -> None:
                     {"type": "schedule_start", "id": schedule_id, "name": schedule["name"]}
                 )
                 await runtime.start_run(task or schedule["task"], foreground=False)
-            except Exception:  # noqa: BLE001 - one schedule must not kill the loop
-                pass
+            except Exception as exc:  # noqa: BLE001 - one schedule must not kill the loop
+                # 吞异常可以，但必须留证据：否则失败任务在库里只有 "failed"，无从诊断
+                import traceback
+
+                print(
+                    f"[schedule] #{schedule_id} {schedule['name']} failed: "
+                    f"{type(exc).__name__}: {exc}",
+                    flush=True,
+                )
+                traceback.print_exc()
             finally:
                 runtime.scheduler.mark_ran(schedule_id)
                 inflight.discard(schedule_id)

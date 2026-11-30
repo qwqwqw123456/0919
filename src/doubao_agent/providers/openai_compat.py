@@ -37,6 +37,7 @@ class OpenAICompatProvider:
             headers["Authorization"] = f"Bearer {key}"
         if client is not None:
             self._client = client
+            self._client_kw: dict[str, Any] | None = None
         else:
             snap = policy.snapshot() if policy is not None else None
             n = snap["net"] if snap else None
@@ -51,7 +52,7 @@ class OpenAICompatProvider:
             timeout = (
                 policy.httpx_timeout("model") if policy is not None else httpx.Timeout(120.0)
             )
-            self._client = httpx.AsyncClient(
+            self._client_kw = dict(
                 base_url=base_url.rstrip("/"),
                 headers=headers,
                 timeout=timeout,
@@ -59,6 +60,22 @@ class OpenAICompatProvider:
                 limits=limits,
                 http2=bool(n.http2) if n is not None else False,
             )
+            self._client = httpx.AsyncClient(**self._client_kw)
+
+    async def _recycle_client(self) -> None:
+        """丢掉旧连接池重建。
+
+        宿主代理会掐掉空闲 keep-alive 连接，长驻进程复用这些死连接时 httpx 只能
+        等到超时才报错（前台 run 是新进程所以看不出问题）。传输层报错后重建，
+        下一次请求就能拿到活连接。
+        """
+        if self._client_kw is None:
+            return
+        try:
+            await self._client.aclose()
+        except Exception:  # noqa: BLE001 - 关不掉也不影响重建
+            pass
+        self._client = httpx.AsyncClient(**self._client_kw)
 
     def _spec(self) -> tuple[Any, Any]:
         if self.policy is None:
@@ -111,7 +128,14 @@ class OpenAICompatProvider:
                 timed_out = isinstance(exc, httpx.TimeoutException)
                 can_retry = not timed_out or (net is not None and net.retry_on_timeout)
                 if can_retry and attempt + 1 < attempts and self.policy is not None:
+                    # 连接池里的死连接先换掉，否则重试仍然命中同一条断链
+                    await self._recycle_client()
                     await asyncio.sleep(self.policy.sleep_backoff("net", attempt + 1))
+                    continue
+                if timed_out and attempt == 0 and attempts > 1 and self._client_kw is not None:
+                    # 超时默认不重试是对的（端点真卡死会 ×N 等），但常驻进程首次超时
+                    # 多半是代理掐掉的空闲连接：换一条连接重试一次，且只一次。
+                    await self._recycle_client()
                     continue
                 if self.policy is not None:
                     self.policy.record("model", time.perf_counter() - started, ok=False)
