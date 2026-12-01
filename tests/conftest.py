@@ -18,6 +18,7 @@ class FakeSource:
                 description="ping the fake channel",
                 input_schema={"type": "object", "properties": {}},
                 risk=self.risk,
+                idempotent=self.risk is Risk.READ,
                 source=self.name,
             )
         ]

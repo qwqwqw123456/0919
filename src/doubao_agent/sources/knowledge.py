@@ -16,6 +16,7 @@ class KnowledgeSource:
         return [
             ToolSpec(
                 name="search",
+                idempotent=True,  # 纯只读检索
                 description=(
                     "在知识库中检索相关资料（语义化 + 关键词），返回最相关的文档片段。"
                     "遇到需要背景资料、制度规范、历史文档时先用它查，不要凭空编造。"

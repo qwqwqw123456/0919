@@ -34,7 +34,10 @@ class ToolSpec:
     kind: SourceKind = SourceKind.BUILTIN
     risk: Risk = Risk.READ
     tags: tuple[str, ...] = ()
-    idempotent: bool = True
+    # 安全默认：未显式声明幂等即视为「不可安全重放」。
+    # 写类工具默认 True 会让一次「响应丢失但副作用已落地」的调用被自动重试，
+    # 变成第二次真实副作用（扣款两次、重复发工单）。只读工具应显式声明 True。
+    idempotent: bool = False
     source: str = "builtin"
 
     def to_openai(self) -> dict[str, Any]:

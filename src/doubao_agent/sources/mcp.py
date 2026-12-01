@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 import httpx
 
 from ..config import MCPServerConfig
-from ..types import SourceKind, ToolCall, ToolResult, ToolSpec
+from ..types import Risk, SourceKind, ToolCall, ToolResult, ToolSpec
 from ..utils import dumps, infer_risk, jsonable
 from .base import SourceError
 
@@ -190,13 +190,17 @@ class MCPSource:
             if prefixes and not str(tool.name).startswith(prefixes):
                 continue
             description = getattr(tool, "description", "") or ""
+            risk = infer_risk(tool.name, description)
             specs.append(
                 ToolSpec(
                     name=tool.name,
                     description=description,
                     input_schema=getattr(tool, "inputSchema", None) or {},
                     kind=SourceKind.MCP,
-                    risk=infer_risk(tool.name, description),
+                    risk=risk,
+                    # 远端工具语义未知：只有判为只读才允许自动重试/缓存，
+                    # 写类一律不重放，避免超时重试造成重复副作用。
+                    idempotent=risk is Risk.READ,
                     source=self.name,
                 )
             )

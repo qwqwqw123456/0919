@@ -34,6 +34,7 @@ class SkillSource:
         specs = [
             ToolSpec(
                 name="read",
+                idempotent=True,  # 只读技能说明
                 description="阅读指定技能的完整说明与资源清单（渐进式加载）。按技能说明执行前先调用它。",
                 input_schema={
                     "type": "object",
