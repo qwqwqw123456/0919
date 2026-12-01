@@ -278,11 +278,7 @@ def create_app(config: Config) -> FastAPI:
         bearer = request.headers.get("authorization", "")
         if bearer.lower().startswith("bearer "):
             bearer = bearer[7:]
-        provided = (
-            request.headers.get("x-agent-token")
-            or bearer
-            or request.query_params.get("token", "")
-        )
+        provided = request.headers.get("x-agent-token") or bearer
         return bool(provided) and hmac.compare_digest(provided, auth_token)
 
     @app.middleware("http")
@@ -301,19 +297,18 @@ def create_app(config: Config) -> FastAPI:
         provided = (
             request.headers.get("x-agent-token")
             or bearer
-            or request.query_params.get("token", "")
             or request.cookies.get("agent_token", "")
         )
-        # 带签名头的 webhook 交由端点做 HMAC 验签，不在中间件按令牌拦截。
-        if not provided and not request.headers.get("x-agent-signature"):
+        # 签名旁路只对 webhook 端点开放：其它路径带个假 x-agent-signature 就能免令牌（实测绕过）
+        sig_bypass = (
+            request.url.path.endswith("/webhook")
+            and bool(request.headers.get("x-agent-signature"))
+        )
+        if not provided and not sig_bypass:
             return JSONResponse({"detail": "unauthorized"}, status_code=401)
         if provided and not hmac.compare_digest(provided, auth_token):
             return JSONResponse({"detail": "unauthorized"}, status_code=401)
         response = await call_next(request)
-        if request.query_params.get("token"):
-            response.set_cookie(
-                "agent_token", auth_token, httponly=True, samesite="strict"
-            )
         return response
 
     def rt() -> Runtime:
