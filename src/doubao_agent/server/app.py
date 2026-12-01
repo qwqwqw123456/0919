@@ -240,7 +240,11 @@ def create_app(config: Config) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        runtime = await Runtime.build(config)
+        # 无人值守入口也得有审批人：否则 _ask 一律硬拒，任务做不完只会被反复重开
+        from ..core.suspend import SuspendApprover
+
+        approver = SuspendApprover(config.db_path, getattr(config, "approval_timeout", 1800.0) or 1800.0)
+        runtime = await Runtime.build(config, approver)
         state["runtime"] = runtime
         state["a2a"] = A2AHandler(runtime, _base_url(config))
         scheduler_task = None

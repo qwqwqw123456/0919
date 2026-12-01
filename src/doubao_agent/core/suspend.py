@@ -193,6 +193,17 @@ class PendingTaskStore:
             ).fetchone()
         return self._row(row) if row else None
 
+    def find_open(self, tool: str, args_key: str, now: float | None = None) -> dict[str, Any] | None:
+        """同一动作是否已经有挂起等在前面——用于无人值守下的去重。"""
+        now = time.time() if now is None else now
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM pending_tasks WHERE status = 'pending' AND tool = ? AND args_key = ? "
+                "AND expires_at >= ? ORDER BY id DESC LIMIT 1",
+                (tool, args_key, now),
+            ).fetchone()
+        return self._row(row) if row else None
+
     def list(self, status: str = "pending", limit: int = 20) -> list[dict[str, Any]]:
         sql = "SELECT * FROM pending_tasks"
         params: list[Any] = []
@@ -281,3 +292,43 @@ class PendingTaskStore:
         except json.JSONDecodeError:
             data["arguments"] = {}
         return data
+
+
+class SuspendApprover:
+    """无人值守入口（daemon / 手机）的审批人：落库后挂起本轮，不等、不占算力。
+
+    daemon 的 `Runtime.build(config)` 以前没传 approver，`PermissionPolicy._ask`
+    遇到 None 直接 `Decision(False, True, "未配置审批人，已拒绝")`——需要审批的动作
+    被静默拒绝，任务永远做不完，autopilot 只能一遍遍重开同一个活。
+
+    这里改走文档里写好的那条路：落到 pending_tasks + `SuspendHalt`，本轮正常结束，
+    用户下一条口令（同意 / 拒绝 / 放行 N）恢复。同一动作已有挂起在前时直接复用，
+    免得无人值守一轮一轮把表刷爆。
+    """
+
+    def __init__(self, db_path: str | Path, timeout: float = 1800.0) -> None:
+        self.db_path = Path(db_path)
+        self.timeout = float(timeout or 1800.0)
+
+    async def __call__(self, spec: Any, call: Any, reason: str) -> bool:
+        ctx = CURRENT_TASK.get() or {}
+        args = dict(getattr(call, "arguments", {}) or {})
+        store = PendingTaskStore(self.db_path)
+        try:
+            key = ToolJournal.key(spec.name, args)
+            reuse = store.find_open(spec.name, key)
+            if reuse is not None:
+                raise SuspendHalt(reuse)
+            pending = store.create(
+                spec.name,
+                reason,
+                arguments=args,
+                args_summary=json.dumps(args, ensure_ascii=False, default=str)[:120],
+                risk=str(getattr(getattr(spec, "risk", ""), "value", "") or ""),
+                timeout=self.timeout,
+                task=str(ctx.get("task") or ""),
+                session_id=str(ctx.get("session_id") or ""),
+            )
+        finally:
+            store.close()
+        raise SuspendHalt(pending)
