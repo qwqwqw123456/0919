@@ -19,6 +19,43 @@ from pathlib import Path
 from typing import Any
 
 _DESTRUCTIVE = {"rm", "rmdir", "unlink", "shred", "truncate"}
+
+# 「自主系统永远不该自己做」的命令级边界：这些不属于「可修一下就好」的范畴，
+# 而是会改掉权限模型、抹掉远端历史、或放宽自己的闸门——必须人来做。
+_SELF_BOUNDARY_RULES: list[tuple[re.compile, str]] = [
+    (
+        re.compile(r"^\s*(chmod|chown|chgrp|chattr|setfacl|chcon)\b", re.I),
+        "权限迁移不在自主范围：改了权限模型无法自动回退，请人来做",
+    ),
+    (
+        re.compile(r"\bgit\s+push\b[^|;&]*\s(-f|--force(-with-lease)?)(\s|$)", re.I),
+        "强推会抹掉远端历史且不可逆，不在自主范围",
+    ),
+    (
+        re.compile(r"\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f)", re.I),
+        "git 硬重置/强制清理会丢掉落库，不在自主范围",
+    ),
+    (
+        re.compile(
+            r"(policy-rules\.yaml|agent\.yaml|agent\.example\.yaml).*(>>|>|sed\s+-i|tee|cat\s*>)|"
+            r"(>>|>|sed\s+-i|tee)\s*[^|;&]*(policy-rules\.yaml|agent\.yaml)",
+            re.I,
+        ),
+        "改安全策略文件等于自己给自己放宽闸门，永不由自主流程改",
+    ),
+    (
+        re.compile(r"\bsudo\b|\bsu\s+-", re.I),
+        "提权不在自主范围",
+    ),
+]
+
+
+def _self_boundary(command: str) -> str:
+    """命中「永不自主」边界时返回理由，否则返回空串。"""
+    for pattern, reason in _SELF_BOUNDARY_RULES:
+        if pattern.search(command or ""):
+            return reason
+    return ""
 _SHELL_SPLIT = re.compile(r"(\|\||\||;|&&|&|\n)")
 _REDIRECT = re.compile(r"(?:>>|>)\s*(\S+)")
 
@@ -66,6 +103,9 @@ def _operands(tokens: list[str]) -> list[str]:
 def preflight(command: str, workspace: str | Path, max_targets: int = 50) -> dict[str, Any]:
     """返回 {"blocked", "reason", "backed_up", "trash"}；blocked=True 时调用方应拒这一步。"""
     workspace = Path(workspace).expanduser()
+    boundary = _self_boundary(command)
+    if boundary:
+        return {"blocked": True, "reason": boundary, "backed_up": [], "trash": ""}
     targets: list[str] = []
     # 覆盖写（> file / >> file）也算破坏：先把原文件留一份
     for hit in _REDIRECT.findall(command):
