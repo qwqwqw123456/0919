@@ -881,9 +881,12 @@ class Agent:
 
         # 第一条永远是逐字节相同的静态 SYSTEM_PROMPT；可变段单独成条紧随其后
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        notice = _nonce_notice(self._nonce)
         if dynamic:
-            messages.append({"role": "system", "content": dynamic})
-        messages.append({"role": "system", "content": _nonce_notice(self._nonce)})
+            # nonce 说明并入可变段，不新增 system 条，避免改动「静态前缀 + 可变段」两段结构
+            messages.append({"role": "system", "content": f"{dynamic}\n\n{notice}"})
+        else:
+            messages.append({"role": "system", "content": notice})
         messages.extend(history)
         if not history:
             user_message = {"role": "user", "content": build_user_content(task, images)}
