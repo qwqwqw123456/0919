@@ -347,6 +347,7 @@ class Agent:
         self._fail_streak: dict[str, int] = {}
         self.recipes = recipes
         self.record_recipes = record_recipes
+        self._longterm = None  # 惰性构造：教训回灌要用它
         self.planner = planner
         self.usage = usage or UsageMeter()
         self.sample_rate = sample_rate
@@ -512,9 +513,28 @@ class Agent:
         # 把真实运行目录钉进提示词：路径只有一处真源，否则产物会落到临时区，
         # 判定器再按配置去找就一定判「缺件」。
         sections.insert(0, f"本次运行目录（产物一律落这里，持久区）：{self.audit.runs_dir}/<session_id>/")
+        # 教训回灌：失败过的地方必须出现在每次任务的提示里，否则「吸取教训」只是一句空话
+        lessons_block = self._lessons_block()
+        if lessons_block:
+            sections.append(lessons_block)
         if not sections:
             return SYSTEM_PROMPT
         return SYSTEM_PROMPT + "\n\n" + "\n\n".join(sections)
+
+    def _lessons_block(self, limit: int = 3) -> str:
+        """把最近的教训压成一段提示；取不到就静默跳过，不影响主流程。"""
+        try:
+            from .longterm import LongTermMemory
+
+            if self._longterm is None:
+                self._longterm = LongTermMemory(self.memory.db_path)
+            rows = self._longterm.lessons(limit=limit)
+        except Exception:  # noqa: BLE001 - 回灌失败不该阻断任务
+            return ""
+        lines = [f"- {str(r.get('lesson') or '').strip()}" for r in rows if str(r.get("lesson") or "").strip()]
+        if not lines:
+            return ""
+        return "已知教训（已经栽过的坑，这次的做法定要比上回硬）：\n" + "\n".join(lines)
 
     def _skill_hint(self, task: str) -> str:
         """按任务关键词本地匹配技能，命中名单注入提示词；正文仍由 skill.read 按需加载。

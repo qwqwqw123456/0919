@@ -422,3 +422,31 @@ async def test_artifact_scan_is_incremental_and_deduped(tmp_path) -> None:
     paths = [row["path"] for row in sessions.artifacts(session_id)]
     assert str(root / "nested" / "second.txt") in paths
     assert len(paths) == 2
+
+
+def test_lessons_reachy_into_system_prompt(tmp_path) -> None:
+    """教训必须自动回灌进每次任务的提示词，不能只躺在库里。
+
+    这是 L4 第 10 条的验收点：存了教训 ≠ 用上教训。
+    """
+    from doubao_agent.core.longterm import LongTermMemory
+
+    db = tmp_path / "agent.db"
+    lt = LongTermMemory(db)
+    lt.add_lesson(
+        event="给控制台加了令牌鉴权，只测了无令牌/正令牌两态",
+        judgment="以为两态覆盖完备",
+        outcome="被伪造 x-agent-signature 头绕过",
+        lesson="鉴权验收必须测第三类形状：伪造凭据",
+    )
+    agent = Agent(
+        registry=CapabilityRegistry(),
+        provider=MockProvider(script=[]),
+        policy=PermissionPolicy("auto"),
+        sessions=SessionStore(db),
+        audit=AuditLog(tmp_path / "runs"),
+        memory=MemoryStore(db),
+    )
+    prompt = agent._system_prompt_for("随便一个任务")
+    assert "已知教训" in prompt
+    assert "伪造凭据" in prompt

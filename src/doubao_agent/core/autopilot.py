@@ -19,6 +19,7 @@ from .usage import UsageMeter
 def judge(result: dict[str, Any], runtime: Any) -> dict[str, Any]:
     """把一次 run 的结果折算成目标判定 + 证据。"""
     ok = str(result.get("status") or "") == "completed"
+    summary = str(result.get("answer") or "")[:500]
     claims: dict[str, Any] = {"checked": 0, "missing": []}
     if ok:
         # 校验根必须覆盖产物的真实落点：曾漏掉 /workspace 与 runs_dir，
@@ -30,12 +31,47 @@ def judge(result: dict[str, Any], runtime: Any) -> dict[str, Any]:
         claims = verify_claims(str(result.get("answer") or ""), roots)
         if claims.get("missing"):
             ok = False
+    # 交叉核验：不信自称，也不信「界面没报错」。工具层真出过失败（ok=false）就不算推进。
+    # 依据：行业实证里最隐蔽的假成功是「日志/终端里出现过成功字样，但退出码/落盘都没成功」。
+    if ok:
+        bad = _tool_failures(result.get("session_id"), runtime)
+        if bad:
+            ok = False
+            claims["tool_failures"] = bad
+            summary = f"工具层失败 {bad} 次，不能算推进｜" + str(result.get("answer") or "")[:400]
     verdict = "advanced" if ok else "no_progress"
-    summary = str(result.get("answer") or "")[:500]
     if claims.get("missing"):
         missing = ", ".join(claims["missing"][:4])
         summary = f"产物核验不通过（缺 {len(claims['missing'])} 个：{missing}）｜" + summary
     return {"ok": ok, "verdict": verdict, "summary": summary, "claims": claims}
+
+
+def _tool_failures(session_id: Any, runtime: Any) -> int:
+    """数该会话里失败的工具调用；取不到审计就返回 0，不阻断主流程。"""
+    if not session_id:
+        return 0
+    import json
+
+    runs_dir = getattr(runtime.config, "runs_dir", None)
+    if not runs_dir:
+        return 0
+    path = Path(runs_dir) / str(session_id) / "audit.jsonl"
+    if not path.exists():
+        return 0
+    bad = 0
+    try:
+        for line in path.read_text().splitlines():
+            if not line.strip():
+                continue
+            try:
+                e = json.loads(line)
+            except Exception:  # noqa: BLE001 - 坏行跳过，不因一行脏数据放弃核验
+                continue
+            if e.get("event") == "tool_call" and (e.get("ok") is False or e.get("error")):
+                bad += 1
+    except Exception:  # noqa: BLE001
+        return 0
+    return bad
 
 
 async def step_once(runtime: Any, hook: Any = None) -> dict[str, Any]:

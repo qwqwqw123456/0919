@@ -68,3 +68,32 @@ async def test_step_once_runs_and_records(tmp_path):
     store = GoalStore(tmp_path / "agent.db")
     assert store.get(goal["id"])["progress"] > 0
     store.close()
+
+
+def test_tool_failure_overrides_self_claim(tmp_path) -> None:
+    """自称完成 + 产物齐，但工具层真失败过 → 必须判 no_progress。
+
+    依据：最隐蔽的假成功是「终端/日志里出现过成功字样，退出码没成功」。
+    判定器不能只看自称与产物存在，还要交叉核验工具事件。
+    """
+    import json
+    from types import SimpleNamespace
+
+    from doubao_agent.core.audit import AuditLog
+    from doubao_agent.core.autopilot import judge
+
+    runs = tmp_path / "runs"
+    sid = "sessX"
+    d = runs / sid
+    d.mkdir(parents=True)
+    (d / "audit.jsonl").write_text(
+        json.dumps({"ts": "t", "session": sid, "event": "tool_call", "tool": "script.run_shell", "ok": False})
+        + "\n"
+    )
+    artifact = tmp_path / "out.json"
+    artifact.write_text("{}")
+    cfg = SimpleNamespace(workspace=tmp_path, runs_dir=runs)
+    runtime = SimpleNamespace(config=cfg)
+    out = judge({"status": "completed", "answer": f"已生成 {artifact}", "session_id": sid}, runtime)
+    assert out["ok"] is False
+    assert "工具层失败" in out["summary"]
