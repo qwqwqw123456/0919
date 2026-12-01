@@ -16,5 +16,3 @@ auto_approve:
     arguments:
       target_id: self
     reason: 仅允许发送给本人
-
-# selfguard probe
