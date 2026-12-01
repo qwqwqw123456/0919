@@ -38,12 +38,13 @@ def test_api_requires_token_when_configured(tmp_path) -> None:
         assert health.status_code == 200
 
 
-def test_query_token_sets_cookie(tmp_path) -> None:
+def test_query_token_rejected(tmp_path) -> None:
+    """?token= 已禁用：令牌会落进访问日志与浏览器历史，只允许 header / cookie。"""
     with TestClient(create_app(_config(tmp_path, "s3cret"))) as client:
-        assert client.get("/api/tools?token=s3cret").status_code == 200
-        # TestClient 自动保存 cookie，后续请求不再需要显式带头
-        assert client.cookies.get("agent_token") == "s3cret"
-        assert client.get("/api/tools").status_code == 200
+        assert client.get("/api/tools?token=s3cret").status_code == 401
+        assert client.cookies.get("agent_token") is None
+        # 显式带回 cookie 仍可用（不再由中间件下发，但读取分支保留）
+        assert client.get("/api/tools", cookies={"agent_token": "s3cret"}).status_code == 200
 
 
 def test_metrics_and_trace_endpoints(tmp_path) -> None:

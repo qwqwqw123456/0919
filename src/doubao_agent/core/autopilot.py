@@ -21,10 +21,16 @@ def judge(result: dict[str, Any], runtime: Any) -> dict[str, Any]:
     ok = str(result.get("status") or "") == "completed"
     claims: dict[str, Any] = {"checked": 0, "missing": []}
     if ok:
-        claims = verify_claims(
-            str(result.get("answer") or ""),
-            [Path.cwd(), Path("/tmp"), Path(runtime.config.workspace)],
-        )
+        # 校验根必须覆盖产物的真实落点：曾漏掉 /workspace 与 runs_dir，
+        # 导致产物明明在盘上却被判「缺文件」，把完成动作误判成 no_progress。
+        roots = [
+            Path.cwd(),
+            Path("/tmp"),
+            Path("/workspace"),
+            Path(runtime.config.workspace),
+            Path(runtime.config.runs_dir),
+        ]
+        claims = verify_claims(str(result.get("answer") or ""), roots)
         if claims.get("missing"):
             ok = False
     verdict = "advanced" if ok else "no_progress"

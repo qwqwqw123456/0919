@@ -216,7 +216,7 @@ async def _run_autopilot(runtime: Runtime, bus: EventBus) -> None:
                 if out.get("verdict"):
                     print(
                         f"[autopilot] goal #{out.get('goal')} {out.get('verdict')} "
-                        f"progress={out.get('progress')}% session={out.get('session_id')}",
+                        f"progress={out.get('progress')}pct session={out.get('session_id')}",
                         flush=True,
                     )
         except Exception as exc:  # noqa: BLE001 - 自主循环不能因为一轮失败就死

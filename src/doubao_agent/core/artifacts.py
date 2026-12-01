@@ -38,4 +38,23 @@ def verify_claims(text: str, roots: list[Path]) -> dict[str, object]:
                 break
         else:
             missing.append(name)
+    # 第二遍：只报了文件名的（如「同目录 tools_raw.json」），在已找到产物的同目录里再找一次。
+    # 否则真落盘了也会被判缺件，把完成动作误判成 no_progress。
+    if missing and found:
+        dirs = []
+        for item in found:
+            p = Path(item).expanduser()
+            base = p if p.is_absolute() else next(
+                (Path(r) / p for r in roots if (Path(r) / p).exists()), None
+            )
+            if base and base.parent not in dirs:
+                dirs.append(base.parent)
+        still: list[str] = []
+        for name in missing:
+            bare = Path(name).name
+            if any((d / bare).exists() for d in dirs):
+                found.append(name)
+            else:
+                still.append(name)
+        missing = still
     return {"found": found, "missing": missing, "checked": len(found) + len(missing)}
