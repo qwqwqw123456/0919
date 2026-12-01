@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 
 from pathlib import Path
 from typing import Any
@@ -74,6 +76,69 @@ def _tool_failures(session_id: Any, runtime: Any) -> int:
     return bad
 
 
+def _read_audit(path: Path) -> list[dict[str, Any]]:
+    ev: list[dict[str, Any]] = []
+    try:
+        with path.open(encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    ev.append(json.loads(line))
+                except Exception:  # noqa: BLE001 - 坏行跳过，不影响判活
+                    continue
+    except Exception:  # noqa: BLE001
+        return []
+    return ev
+
+
+def _resume_hint(task_text: str, runs_dir: Path, scan: int = 400) -> dict[str, Any]:
+    """找同一任务上一次没跑完的会话，返回断点摘要。
+
+    自主推进最容易犯的错是「重开」：失败一次就新建会话从零再来，长任务永远做不完。
+    这里把上次停在哪、卡在什么错上取出来，交给下一轮带进去续。
+    """
+    try:
+        dirs = [(p.stat().st_mtime, p) for p in Path(runs_dir).iterdir() if p.is_dir()]
+    except Exception:  # noqa: BLE001
+        return {}
+    dirs.sort(key=lambda x: x[0], reverse=True)
+    for _, d in dirs[:scan]:
+        ev = _read_audit(d / "audit.jsonl")
+        # 只有 start 一条说明压根没开跑，没有可续的信息，灌进去只是噪音
+        if len(ev) <= 1 or ev[0].get("task") != task_text:
+            continue
+        if any(e.get("event") in ("finish", "error", "abort") for e in ev):
+            continue
+        last = ev[-1]
+        tools = [e.get("tool") or e.get("name") for e in ev if e.get("event") == "tool_call"]
+        return {
+            "session": d.name,
+            "steps": len(ev),
+            "last_event": last.get("event"),
+            "last_tool": last.get("tool") or last.get("name") or "",
+            "last_error": str(last.get("error") or "")[:200],
+            "tools": [t for t in tools if t][-3:],
+        }
+    return {}
+
+
+def _hint_text(hint: dict[str, Any], orig: str) -> str:
+    if not hint:
+        return orig
+    if hint["last_event"] == "permission":
+        where = f"等待 {hint['last_tool'] or '未知工具'} 的授权"
+        tail = "；这是卡在授权而非执行出错，本轮优先选不需要新增授权的做法。"
+    else:
+        where = hint["last_tool"] or hint["last_event"] or "未知步骤"
+        tail = f"；报错：{hint['last_error']}。" if hint["last_error"] else "。"
+    return (
+        f"[续跑提示] 同一任务上次在会话 {hint['session']} 跑到第 {hint['steps']} 步，"
+        f"停在 {where}{tail}已完成的部分不要重做，从断点继续。\n\n{orig}"
+    )
+
+
 async def step_once(runtime: Any, hook: Any = None) -> dict[str, Any]:
     """推进目标一步；没有可推进目标时返回 skip，不产生模型调用。"""
     store = GoalStore(runtime.config.db_path)
@@ -90,11 +155,18 @@ async def step_once(runtime: Any, hook: Any = None) -> dict[str, Any]:
     if hook is not None:
         hook({"type": "autopilot_start", "goal": goal["id"], "step": task.get("step_id")})
 
+    # 同一任务反复重开等于永远从零开始：带上上次断点再跑
+    hint: dict[str, Any] = {}
+    runs_dir = getattr(cfg, "runs_dir", None)
+    if runs_dir and getattr(cfg, "autopilot_resume_hint", True):
+        hint = _resume_hint(task["task"], runs_dir)
+    run_task = _hint_text(hint, task["task"])
+
     # 单步硬超时：无人值守最怕"一步挂到天荒地老"，到点就判没进展并放手
     step_timeout = float(getattr(cfg, "autopilot_step_timeout", 900.0) or 900.0)
     try:
         result = await asyncio.wait_for(
-            runtime.start_run(task["task"], foreground=False, usage=meter),
+            runtime.start_run(run_task, foreground=False, usage=meter),
             timeout=step_timeout,
         )
     except asyncio.TimeoutError:
@@ -149,6 +221,7 @@ async def step_once(runtime: Any, hook: Any = None) -> dict[str, Any]:
         "session_id": result.get("session_id"),
         "tokens": snap.get("total_tokens", 0),
         "claims_missing": verdict["claims"].get("missing", []),
+        "resumed_from": hint.get("session", ""),
     }
     if hook is not None:
         hook({"type": "autopilot_end", **{k: out[k] for k in ("goal", "verdict", "progress")}})
