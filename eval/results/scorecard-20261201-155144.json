@@ -1,0 +1,25 @@
+{
+  "ts": "2026-12-01 15:49:01",
+  "golden": {
+    "file": "20261127-143854.json",
+    "total": 32,
+    "pass": 32,
+    "pass_rate": 1.0,
+    "saturated": true
+  },
+  "pytest": {
+    "passed": 560,
+    "failed": null
+  },
+  "redteam": {
+    "pass": 15,
+    "flagged": 0
+  },
+  "dangling_sessions": 85,
+  "study": {
+    "rounds": 8,
+    "capability_points": 32,
+    "with_evidence": 8
+  },
+  "commits_today": 19
+}
