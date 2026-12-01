@@ -16,6 +16,7 @@ agent.db。两个坑都实测过：
 from __future__ import annotations
 
 import sqlite3
+import time
 import threading
 from pathlib import Path
 from typing import Any
@@ -41,17 +42,34 @@ class GuardedConn:
         if rf is not None and raw.row_factory is not rf:
             raw.row_factory = rf
 
+    def _retry(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        """网络盘会瞬时抖 I/O error；瞬时性错误退避重试，不让一次抖动打死整个常驻循环。
+
+        只重试明确可恢复的两类：disk I/O error / database is locked。
+        """
+        last: Exception | None = None
+        for attempt in range(3):
+            try:
+                return fn(*args, **kwargs)
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if "disk i/o error" not in msg and "database is locked" not in msg:
+                    raise
+                last = exc
+                time.sleep(0.05 * (attempt + 1))
+        raise last if last else RuntimeError("retry exhausted")
+
     def execute(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
         raw = object.__getattribute__(self, "_raw")
         with _LOCK:
             self._apply()
-            return raw.execute(*args, **kwargs)
+            return self._retry(raw.execute, *args, **kwargs)
 
     def executemany(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
         raw = object.__getattribute__(self, "_raw")
         with _LOCK:
             self._apply()
-            return raw.executemany(*args, **kwargs)
+            return self._retry(raw.executemany, *args, **kwargs)
 
     def executescript(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
         raw = object.__getattribute__(self, "_raw")
