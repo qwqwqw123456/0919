@@ -216,3 +216,96 @@ def test_artifact_check_accepts_file_written_to_task_path_when_claim_mangled(tmp
     outputs = [{"id": "s1", "objective": "写", "output": f"STEP_DONE: 已写入 /home/agent-state/x/{real.name}"}]
     checks = pipe._artifact_checks({"steps": []}, outputs, f"写入 {real}")
     assert checks and all(c["ok"] for c in checks), checks
+
+
+PLAN_TWO = (
+    '{"goal":"两步任务","criteria":["结论里写明 4"],'
+    '"steps":[{"id":"s1","objective":"算 2+2"},{"id":"s2","objective":"补一句结论"}]}'
+)
+
+
+class _Clock:
+    def __init__(self, t: float = 0.0) -> None:
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+class _TickingProvider:
+    """每次模型调用把假时钟推进 tick，用于确定性地测时限预算。"""
+
+    def __init__(self, script: list[dict], clock: _Clock, tick: float = 0.0) -> None:
+        self.script = list(script)
+        self.clock = clock
+        self.tick = tick
+
+    async def complete(self, messages, tools):
+        self.clock.t += self.tick
+        if self.script:
+            return self.script.pop(0)
+        return {"content": "（mock 结束）", "tool_calls": []}
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def _clock_agent(tmp_path, script, clock, tick: float = 0.0, **pipeline_kwargs):
+    registry = await _registry(FakeSource())
+    agent = Agent(
+        registry=registry,
+        provider=_TickingProvider(script, clock, tick),
+        policy=PermissionPolicy("auto"),
+        sessions=SessionStore(tmp_path / "agent.db"),
+        audit=AuditLog(tmp_path / "runs"),
+        memory=MemoryStore(tmp_path / "agent.db"),
+        max_steps=6,
+        pipeline_only_risk=False,
+    )
+    agent.pipeline = Pipeline(agent, clock=clock, **pipeline_kwargs)
+    return agent
+
+
+async def test_atom_timeshare_deadline_blocks_atom(tmp_path) -> None:
+    clock = _Clock(0.0)
+    agent = await _clock_agent(tmp_path, [], clock, deadline_seconds=10.0)
+    out = await agent.pipeline._atom("任务", "算 2+2", [], "sid", 1, atom_deadline=0.0)
+    assert out.startswith("STEP_BLOCKED")
+    assert "份额" in out
+
+
+async def test_reserve_stop_before_next_atom(tmp_path) -> None:
+    clock = _Clock(0.0)
+    agent = await _clock_agent(
+        tmp_path,
+        [_reply(PLAN_TWO), _reply("STEP_DONE: 4")],
+        clock,
+        tick=4.0,
+        deadline_seconds=10.0,
+        verify_reserve_ratio=0.25,
+    )
+    result = await agent.run("算 2+2 并补结论")
+    assert result["status"] == "incomplete"
+    assert result["pipeline"]["atoms"] == 1
+    events = [r["event"] for r in agent.audit.read(result["session_id"])]
+    assert "budget_reserve_stop" in events
+
+
+async def test_atom_share_recomputed_per_remaining_atom(tmp_path) -> None:
+    clock = _Clock(0.0)
+    agent = await _clock_agent(
+        tmp_path,
+        [
+            _reply(PLAN_TWO),
+            _reply("STEP_DONE: 4"),
+            _reply("STEP_DONE: 结论 4"),
+            _reply('{"pass": true, "issues": []}'),
+        ],
+        clock,
+        tick=1.0,
+        deadline_seconds=10.0,
+        verify_reserve_ratio=0.25,
+    )
+    result = await agent.run("算 2+2 并补结论")
+    assert result["status"] == "completed"
+    assert result["pipeline"]["atoms"] == 2

@@ -175,6 +175,8 @@ class Pipeline:
         deadline_seconds: float = 240.0,
         repair_rounds: int = 1,
         context_limit: int = 800,
+        verify_reserve_ratio: float = 0.25,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.agent = agent
         self.max_atoms = max(1, int(max_atoms))
@@ -184,6 +186,9 @@ class Pipeline:
         self.deadline_seconds = float(deadline_seconds)
         self.repair_rounds = max(0, int(repair_rounds))
         self.context_limit = max(200, int(context_limit))
+        # 核验 + 修复预留的整体时限比例：执行阶段不许把这段预算吃掉。
+        self.verify_reserve_ratio = min(0.5, max(0.0, float(verify_reserve_ratio)))
+        self.clock = clock
         # 本步执行中实际调用了多少次工具，用于判断"拆了但没干活"的降级情形
         self._atom_tool_calls = 0
         self._risk = False
@@ -197,7 +202,9 @@ class Pipeline:
     ) -> dict[str, Any] | None:
         """返回结果字典；拆解失败返回 None，让调用方回落到常规则循环。"""
         agent = self.agent
-        started = time.monotonic()
+        started = self.clock()
+        deadline_active = self.deadline_seconds > 0
+        reserve = self.deadline_seconds * self.verify_reserve_ratio if deadline_active else 0.0
         meter = getattr(agent, "usage", None)
         if meter is not None and meter.exceeded():
             # 预算已触顶：流水线不再起手，避免绕过单次运行的闸继续消耗
@@ -234,7 +241,7 @@ class Pipeline:
                 return await self._finish(
                     task, session_id, goal, outputs, "incomplete", agent.usage.exceeded() or "", steps_run, None, on_event
                 )
-            if self.deadline_seconds > 0 and time.monotonic() - started > self.deadline_seconds:
+            if deadline_active and self.clock() - started > self.deadline_seconds:
                 return await self._finish(
                     task, session_id, goal, outputs, "incomplete",
                     f"超过整体时限 {self.deadline_seconds:.0f}s，已停止", steps_run, None, on_event,
@@ -242,9 +249,31 @@ class Pipeline:
             objective = str(step.get("objective") or "").strip()
             if not objective:
                 continue
+            if deadline_active:
+                remaining = self.deadline_seconds - (self.clock() - started)
+                if remaining <= reserve:
+                    # 预留段不够核验/修复：不再接新原子，带着已产出的部分如实收尾
+                    agent.audit.append(
+                        session_id, "budget_reserve_stop", atoms=len(outputs),
+                        remaining=round(remaining, 2), reserve=round(reserve, 2),
+                    )
+                    return await self._finish(
+                        task, session_id, goal, outputs, "incomplete",
+                        f"剩余 {remaining:.0f}s 已不足核验/修复预留（{reserve:.0f}s），停止接新步骤",
+                        steps_run, None, on_event,
+                    )
+                # 单步份额由「剩余可执行时间 / 剩余原子数」反推，随粒度递减重算，
+                # 不许某一步吃光后续步骤的预算。
+                remaining_atoms = len(plan["steps"]) - index + 1
+                atom_share = max(0.0, (remaining - reserve) / max(1, remaining_atoms))
+                atom_deadline = self.clock() + atom_share
+            else:
+                atom_deadline = None
             await agent._emit(on_event, {"type": "atom_start", "atom": index, "objective": objective})
             self._atom_tool_calls = 0
-            output = await self._atom(task, objective, outputs, session_id, steps_run + 1)
+            output = await self._atom(
+                task, objective, outputs, session_id, steps_run + 1, atom_deadline=atom_deadline
+            )
             steps_run += 1
             if output.startswith("STEP_BLOCKED"):
                 blocked = True
@@ -255,12 +284,17 @@ class Pipeline:
             )
             await agent._emit(on_event, {"type": "atom_end", "atom": index, "blocked": blocked})
 
-            # 时限预算：本步跑完已经吃掉大半时限，就不再核验/修复，直接如实收尾
-            if self.deadline_seconds > 0 and time.monotonic() - started > self.deadline_seconds * 0.75:
-                agent.audit.append(session_id, "deadline_stop", atoms=len(outputs))
+            # 时限预算：执行阶段已逼近预留段，就不再核验/修复，直接如实收尾
+            if deadline_active and self.clock() - started > self.deadline_seconds - reserve:
+                agent.audit.append(
+                    session_id, "budget_reserve_stop", atoms=len(outputs),
+                    remaining=round(self.deadline_seconds - (self.clock() - started), 2),
+                    reserve=round(reserve, 2),
+                )
                 return await self._finish(
                     task, session_id, goal, outputs, "incomplete",
-                    f"本步已用掉 {time.monotonic() - started:.0f}s，超过时限预算的 3/4，停止以免继续烧额度",
+                    f"本步已用掉 {self.clock() - started:.0f}s，超出执行阶段时限"
+                    f"（预留 {reserve:.0f}s 给核验/修复），停止以免继续烧额度",
                     steps_run, None, on_event,
                 )
 
@@ -365,6 +399,7 @@ class Pipeline:
         outputs: list[dict[str, str]],
         session_id: str,
         step_no: int,
+        atom_deadline: float | None = None,
     ) -> str:
         """阶段二：单步执行。只看本步目标与前置产物，工具可用，判定权留给核验阶段。"""
         agent = self.agent
@@ -383,6 +418,8 @@ class Pipeline:
                 return "STEP_BLOCKED: 任务已取消"
             if agent.usage.exceeded():
                 return f"STEP_BLOCKED: {agent.usage.exceeded()}"
+            if atom_deadline is not None and self.clock() >= atom_deadline:
+                return "STEP_BLOCKED: 本步时间份额已用尽，按预算停止（未挤占后续步骤）"
             reply = await agent._complete(messages, tools, session_id)
             content = str(reply.get("content") or "").strip()
             calls = reply.get("tool_calls") or []
