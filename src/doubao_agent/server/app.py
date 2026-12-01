@@ -271,14 +271,22 @@ def create_app(config: Config) -> FastAPI:
 
     auth_token = (config.auth_token or "").strip()
 
+    def _extract_provided(headers: Any, cookies: Any) -> str:
+        """从请求头/cookie 取凭据；WS 握手与 HTTP 请求共用同一口径。
+
+        只认已配置的共享令牌这一种真实凭据；任何客户端可伪造的身份头
+        （Remote-User / X-Forwarded-User / X-Real-IP 之类）都不进授权判断。
+        """
+        bearer = headers.get("authorization", "")
+        if bearer.lower().startswith("bearer "):
+            bearer = bearer[7:]
+        return headers.get("x-agent-token") or bearer or cookies.get("agent_token", "")
+
     def _authorized(request: Request) -> bool:
         """与 /api 中间件同一套凭据口径，供 A2A 端点复用。"""
         if not auth_token:
             return True
-        bearer = request.headers.get("authorization", "")
-        if bearer.lower().startswith("bearer "):
-            bearer = bearer[7:]
-        provided = request.headers.get("x-agent-token") or bearer
+        provided = _extract_provided(request.headers, request.cookies)
         return bool(provided) and hmac.compare_digest(provided, auth_token)
 
     @app.middleware("http")
@@ -291,17 +299,11 @@ def create_app(config: Config) -> FastAPI:
         """
         if not auth_token or not request.url.path.startswith("/api/"):
             return await call_next(request)
-        bearer = request.headers.get("authorization", "")
-        if bearer.lower().startswith("bearer "):
-            bearer = bearer[7:]
-        provided = (
-            request.headers.get("x-agent-token")
-            or bearer
-            or request.cookies.get("agent_token", "")
-        )
-        # 签名旁路只对 webhook 端点开放：其它路径带个假 x-agent-signature 就能免令牌（实测绕过）
+        provided = _extract_provided(request.headers, request.cookies)
+        # 签名旁路只对 webhook 端点开放：其它路径带个假 x-agent-signature 就能免令牌（实测绕过）。
+        # 路径必须精确匹配，不能用后缀匹配——否则任何 /api/xxx/webhook 新路径都会白捡一条旁路。
         sig_bypass = (
-            request.url.path.endswith("/webhook")
+            request.url.path == "/api/webhook"
             and bool(request.headers.get("x-agent-signature"))
         )
         if not provided and not sig_bypass:
@@ -316,7 +318,16 @@ def create_app(config: Config) -> FastAPI:
 
     @app.websocket("/voice/ws")
     async def voice_ws(websocket: WebSocket):
-        """手机/浏览器一路麦：发 PCM16 20ms 帧，收事件 JSON 与回复音频二进制。"""
+        """手机/浏览器一路麦：发 PCM16 20ms 帧，收事件 JSON 与回复音频二进制。
+
+        WS 握手不经过上面的 HTTP 中间件，必须在这里单独过一遍同一套凭据校验；
+        未授权直接在 accept 前断开（1008），不能先握手再拒。
+        """
+        if auth_token:
+            provided = _extract_provided(websocket.headers, websocket.cookies)
+            if not provided or not hmac.compare_digest(provided, auth_token):
+                await websocket.close(code=1008)
+                return
         await websocket.accept()
         runtime = rt()
         if getattr(runtime, "voice", None) is None:

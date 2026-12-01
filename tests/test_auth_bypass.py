@@ -61,6 +61,11 @@ def test_forged_signature_header_does_not_bypass(tmp_path) -> None:
             == 401
         )
         assert c.get("/api/health", headers={"x-agent-signature": "junk"}).status_code == 401
+        # 后缀匹配的旁路已收紧为精确路径：任何别的 * /webhook 路径带假签名头仍须 401
+        assert (
+            c.get("/api/nope/webhook", headers={"x-agent-signature": "junk"}).status_code
+            == 401
+        )
 
 
 def test_query_token_no_longer_accepted(tmp_path) -> None:
@@ -84,6 +89,43 @@ def test_webhook_rejects_bad_signature(tmp_path) -> None:
             headers={"x-agent-signature": "aaa"},
         )
         assert r.status_code in (401, 403, 400), r.status_code
+
+
+def test_ws_no_token_rejected(tmp_path) -> None:
+    """WS 握手不走 HTTP 中间件：无令牌必须在 accept 前被断开，不能开语音通道。"""
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+
+    with _app(tmp_path) as c:
+        with pytest.raises(WebSocketDisconnect):
+            with c.websocket_connect("/voice/ws"):
+                pass
+
+
+def test_ws_wrong_token_rejected(tmp_path) -> None:
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+
+    with _app(tmp_path) as c:
+        with pytest.raises(WebSocketDisconnect):
+            with c.websocket_connect("/voice/ws", headers={"X-Agent-Token": "nope"}):
+                pass
+
+
+def test_ws_correct_token_accepted(tmp_path) -> None:
+    """正令牌握手上屏；首帧 ready（语音在线）或 error（未启用）都算握手通过。"""
+    with _app(tmp_path) as c:
+        with c.websocket_connect("/voice/ws", headers={"X-Agent-Token": TOKEN}) as ws:
+            msg = ws.receive_json()
+            assert msg["type"] in ("ready", "error")
+
+
+def test_ws_cookie_token_accepted(tmp_path) -> None:
+    """浏览器 WS 带不了自定义头，凭据走 HttpOnly cookie，口径与 HTTP 一致。"""
+    with _app(tmp_path) as c:
+        with c.websocket_connect("/voice/ws", cookies={"agent_token": TOKEN}) as ws:
+            msg = ws.receive_json()
+            assert msg["type"] in ("ready", "error")
 
 
 def test_no_auth_configured_stays_open(tmp_path) -> None:
