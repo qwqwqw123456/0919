@@ -23,13 +23,10 @@ def judge(result: dict[str, Any], runtime: Any) -> dict[str, Any]:
     if ok:
         # 校验根必须覆盖产物的真实落点：曾漏掉 /workspace 与 runs_dir，
         # 导致产物明明在盘上却被判「缺文件」，把完成动作误判成 no_progress。
-        roots = [
-            Path.cwd(),
-            Path("/tmp"),
-            Path("/workspace"),
-            Path(runtime.config.workspace),
-            Path(runtime.config.runs_dir),
-        ]
+        roots = [Path.cwd(), Path("/tmp"), Path("/workspace"), Path(runtime.config.workspace)]
+        runs_dir = getattr(runtime.config, "runs_dir", None)
+        if runs_dir:
+            roots.append(Path(runs_dir))
         claims = verify_claims(str(result.get("answer") or ""), roots)
         if claims.get("missing"):
             ok = False
