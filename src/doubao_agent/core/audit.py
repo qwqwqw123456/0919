@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -200,6 +201,38 @@ class AuditLog:
         paths = [p for p in self.runs_dir.iterdir() if (p / "audit.jsonl").is_file()]
         paths.sort(key=lambda p: (p / "audit.jsonl").stat().st_mtime, reverse=True)
         return [p.name for p in paths]
+
+    def dangling(self, min_age_sec: float = 600.0) -> list[dict[str, Any]]:
+        """列出「有 start 但始终没有 finish/error」的会话。
+
+        这类会话在日志里和「正在跑」长得一模一样：都只有 start。区别只有年龄。
+        分钟级以上的 start-only 基本就是断了（进程被杀、机器重启、模型调用挂死），
+        但它不会自己出现在任何告警里，属于「看起来一切正常」的空转。
+        """
+        out: list[dict[str, Any]] = []
+        now = time.time()
+        for sid in self.sessions():
+            path = self._path(sid)
+            try:
+                age = now - path.stat().st_mtime
+            except OSError:
+                continue
+            if age < min_age_sec:
+                continue
+            events: set[str] = set()
+            with path.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        events.add(json.loads(line).get("event", ""))
+                    except json.JSONDecodeError:
+                        continue
+            if "start" in events and not ({"finish", "error", "abort"} & events):
+                out.append({"session": sid, "age_sec": int(age), "events": len(events)})
+        out.sort(key=lambda item: item["age_sec"], reverse=True)
+        return out
 
     def export(self, session_id: str, out: Path | str | None = None) -> tuple[Path, int]:
         """校验通过后导出该会话审计副本；链损坏时拒绝导出。"""

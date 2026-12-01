@@ -363,11 +363,19 @@ def create_app(config: Config) -> FastAPI:
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
         runtime = rt()
+        try:
+            # 僵尸会话：只有 start、没有任何终态。这类「看起来还在跑」的空转
+            # 以前不会出现在任何告警里，健康检查直接报数。
+            dangling = runtime.agent.audit.dangling(min_age_sec=600)
+        except Exception:  # noqa: BLE001 - 健康检查不能因为审计读失败而挂
+            dangling = []
         return {
             "status": "ok",
             "registry": runtime.registry.snapshot(),
             "sources": await runtime.registry.health(),
             "usage": runtime.usage.snapshot(),
+            "dangling_sessions": len(dangling),
+            "oldest_dangling_sec": dangling[0]["age_sec"] if dangling else 0,
         }
 
     @app.get("/api/tools")
