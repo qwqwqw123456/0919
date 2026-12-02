@@ -31,6 +31,27 @@ def build_provider(cfg: dict[str, Any], bridge: Any = None, policy: Any = None) 
             model=cfg.get("model"),
             temperature=float(cfg.get("temperature", 0.2)),
         )
+    if provider == "litellm":
+        base_url = str((cfg or {}).get("base_url") or "").strip()
+        try:
+            from .litellm_impl import LiteLLMProvider
+
+            if not base_url:
+                raise ValueError("model.base_url 为空")
+            return LiteLLMProvider(
+                base_url=base_url,
+                api_key=cfg.get("api_key", ""),
+                api_key_env=cfg.get("api_key_env", "OPENAI_API_KEY"),
+                model=cfg.get("model", "gpt-4o-mini"),
+                temperature=float(cfg.get("temperature", 0.2)),
+                policy=policy,
+            )
+        except Exception as exc:  # noqa: BLE001 - 库没装或地址缺失就退回自写通道，不炸启动
+            import sys
+
+            print(f"[warn] model.provider=litellm 不可用（{exc}），退回 openai_compat", file=sys.stderr)
+            provider = "openai"
+
     if provider in ("openai", "openai-compatible", "openai_compat"):
         from .openai_compat import OpenAICompatProvider
 
@@ -54,6 +75,7 @@ def build_provider(cfg: dict[str, Any], bridge: Any = None, policy: Any = None) 
             temperature=float(cfg.get("temperature", 0.2)),
             extra_headers=cfg.get("headers") or {},
             policy=policy,
+            first_token_timeout=float(cfg.get("first_token_timeout") or 0.0),
         )
     from .mock import MockProvider
 

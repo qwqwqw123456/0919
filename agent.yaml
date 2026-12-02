@@ -58,6 +58,7 @@ model:
   model: LongCat-2.5-Preview
   api_key_env: OPENAI_API_KEY
   temperature: 0.2
+  first_token_timeout: 15  # 首字 15s 未到就弃本通道走备通道（主通道实测 6s↔69s 横跳）
 model_fallback:
   provider: openai
   base_url: https://api.longcat.chat/openai/v1

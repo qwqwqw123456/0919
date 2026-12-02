@@ -290,7 +290,12 @@ def _describe(exc: Exception) -> str:
 
 
 def _retryable(exc: Exception) -> bool:
-    """有状态码时按状态码判定；无状态码的网络类异常按可重试处理。"""
+    """有状态码时按状态码判定；无状态码的网络类异常按可重试处理。
+
+    首字看门狗超时是例外：同一通道再等一次等于双倍浪费，直接换备通道。
+    """
+    if type(exc).__name__ == "FirstTokenTimeout":
+        return False
     status = _status_of(exc)
     if status is None:
         return True

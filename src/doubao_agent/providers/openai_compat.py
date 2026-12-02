@@ -12,6 +12,10 @@ import httpx
 _LOCKS: dict[int, asyncio.Lock] = {}
 
 
+class FirstTokenTimeout(Exception):
+    """首字迟迟不来：直接放弃本通道，交给上层换备通道，而不是继续干等。"""
+
+
 def _model_lock() -> asyncio.Lock:
     """同一事件循环内串行化模型请求。
 
@@ -44,8 +48,11 @@ class OpenAICompatProvider:
         extra_headers: dict[str, str] | None = None,
         client: httpx.AsyncClient | None = None,
         policy: Any = None,
+        first_token_timeout: float = 0.0,
     ) -> None:
         self.model = model
+        # 0 = 不设上限；>0 时首字超过该秒数就弃流走备通道（实测主通道会 6s 与 69s 横跳）
+        self.first_token_timeout = float(first_token_timeout or 0.0)
         self.temperature = temperature
         self.policy = policy
         key = api_key or os.environ.get(api_key_env, "")
@@ -257,7 +264,21 @@ class OpenAICompatProvider:
                         if self.policy is not None:
                             self.policy.record("model", time.perf_counter() - started, ok=False)
                         raise err
-                    async for line in response.aiter_lines():
+                    lines = response.aiter_lines()
+                    watchdog = self.first_token_timeout if self.first_token_timeout > 0 else None
+                    seen_first = watchdog is None
+                    while True:
+                        try:
+                            if not seen_first:
+                                line = await asyncio.wait_for(lines.__anext__(), timeout=watchdog)
+                            else:
+                                line = await lines.__anext__()
+                        except StopAsyncIteration:
+                            break
+                        except asyncio.TimeoutError as exc:
+                            raise FirstTokenTimeout(
+                                f"首字 {watchdog:.0f}s 内未到，弃流走备通道"
+                            ) from exc
                         if not line or not line.startswith("data:"):
                             continue
                         data = line[5:].strip()
@@ -275,12 +296,14 @@ class OpenAICompatProvider:
                         delta = choices[0].get("delta") or {}
                         text = delta.get("content")
                         if text:
+                            seen_first = True
                             content_parts.append(text)
                             if on_delta is not None:
                                 result = on_delta(text)
                                 if inspect.isawaitable(result):
                                     await result
                         for part in delta.get("tool_calls") or []:
+                            seen_first = True
                             idx = int(part.get("index") or 0)
                             slot = calls.setdefault(idx, {"id": "", "name": "", "arguments": ""})
                             if part.get("id"):

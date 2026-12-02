@@ -8,3 +8,4 @@
 | test-suite-no-timeout | 1 | 2026-12-02 | 2026-12-02 | 全量 pytest 无硬超时，一次 futex 挂死烧掉 19 分钟才发现 | 全量回归一律 `timeout 300 pytest -q` 且输出落日志；超时先按 `-v` 定位单文件复跑，不盲目重试 |
 | reuse-stale-probe | 1 | 2026-12-02 | 2026-12-02 | 直接复用上一轮的 `/tmp/probe2.py`，文件已被清理，白跑一轮 | `/tmp` 产物不当作跨轮资产，用前 `ls` 确认；需要复用的脚本落到仓库 `scripts/` 下 |
 | verify-loop-too-heavy | 1 | 2026-12-02 | 2026-12-02 | 每次改完都跑全量 pytest（96s），一轮改动跑 3 次全量，验证时间远超编码时间 | 改完先 `scripts/quicktest.sh <相关测试文件>`（实测 1.9s），全量只在提交前跑一次 |
+| litellm-pooled-client | 1 | 2026-12-02 | 2026-12-02 | LiteLLM 在本机代理环境下断流：6 次调用 4 次 MidStreamFallbackError/APIConnectionError，真实任务 240 秒零输出；自带连接池被宿主代理掐死，自写通道每请求新建连接才稳 | 自带连接池的模型 SDK 不直接换；要换必须先验证「单请求新建连接」是否可配置，且实测 20 次以上无断流 |

@@ -94,3 +94,66 @@ async def test_delta_event_shape_reaches_callback():
     agent._emit = _emit  # type: ignore[method-assign]
     await agent._emit(on_event, {"type": "delta", "session": "s1", "text": "你"})
     assert seen == [{"type": "delta", "session": "s1", "text": "你"}]
+
+
+def test_first_token_timeout_aborts_stream(tmp_path):
+    """首字 15s 不到就弃流走备通道，不再干等。"""
+    import asyncio
+
+    import httpx
+
+    from doubao_agent.providers.openai_compat import FirstTokenTimeout, OpenAICompatProvider
+
+    async def handler(request):
+        async def slow():
+            await asyncio.sleep(10)
+            yield b'data: {"choices":[{"delta":{"content":"late"}}]}\n\n'
+            yield b"data: [DONE]\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=slow())
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://x")
+    prov = OpenAICompatProvider(base_url="https://x", api_key="k", model="m", client=client, first_token_timeout=0.2)
+    with pytest.raises(FirstTokenTimeout):
+        asyncio.run(prov.complete_stream([{"role": "user", "content": "hi"}], []))
+
+
+def test_first_token_timeout_disabled_when_zero(tmp_path):
+    import asyncio
+
+    import httpx
+
+    from doubao_agent.providers.openai_compat import OpenAICompatProvider
+
+    async def handler(request):
+        async def slow():
+            await asyncio.sleep(0.3)
+            yield b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+            yield b"data: [DONE]\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=slow())
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://x")
+    prov = OpenAICompatProvider(base_url="https://x", api_key="k", model="m", client=client, first_token_timeout=0)
+    reply = asyncio.run(prov.complete_stream([{"role": "user", "content": "hi"}], []))
+    assert reply["content"] == "ok"
+
+
+def test_watchdog_disarms_after_first_token():
+    """首字到达后看门狗必须解除，否则后续 token 间隔稍长就会误杀长回答。"""
+    import asyncio
+
+    import httpx
+
+    from doubao_agent.providers.openai_compat import OpenAICompatProvider
+
+    async def handler(request):
+        async def slow():
+            yield b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n'
+            await asyncio.sleep(0.5)  # 超过 0.2s 看门狗阈值
+            yield b'data: {"choices":[{"delta":{"content":"b"}}]}\n\n'
+            yield b"data: [DONE]\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=slow())
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://x")
+    prov = OpenAICompatProvider(base_url="https://x", api_key="k", model="m", client=client, first_token_timeout=0.2)
+    reply = asyncio.run(prov.complete_stream([{"role": "user", "content": "hi"}], []))
+    assert reply["content"] == "ab"
