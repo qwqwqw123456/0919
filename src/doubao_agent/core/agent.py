@@ -998,7 +998,9 @@ class Agent:
             if item.get("function", {}).get("name") not in self._denied_tools
         ]
 
-    async def _try_recipe(self, task: str, on_event: Any = None) -> dict[str, Any] | None:
+    async def _try_recipe(
+        self, task: str, on_event: Any = None, session_id: str | None = None
+    ) -> dict[str, Any] | None:
         """同款任务命中配方就重放；命中不了返回 None，不产生模型调用。"""
         try:
             recipe = self.recipes.find(task)
@@ -1017,7 +1019,7 @@ class Agent:
         # 卡住时收回会话、作废配方，交回正常流程，绝不让主入口无限等。
         try:
             result = await asyncio.wait_for(
-                self._execute_plan(task, plan, on_event), timeout=90
+                self._execute_plan(task, plan, on_event, session_id=session_id), timeout=90
             )
         except asyncio.TimeoutError:
             sid = self._live_session_id
@@ -1055,13 +1057,15 @@ class Agent:
         # 带图片时跳过入口规划：规划只看文本，图片要留给多模态主循环。
         # 配方优先：同款任务做过就直接重放，省掉整轮推理。失败立刻作废并回落正常流程，
         # 不允许"拿过期经验硬套"——重放失败比多跑一轮模型更贵。
+        failed_reuse = False
         if not history and not images and self.recipes is not None:
-            reuse = await self._try_recipe(task, on_event)
+            reuse = await self._try_recipe(task, on_event, session_id=session_id)
             if reuse is not None and reuse.get("status") == "completed":
                 return reuse
             if reuse is not None and reuse.get("session_id"):
                 # 重放失败已作废配方；沿用该会话继续跑，模型能看到失败证据
                 session_id = reuse["session_id"]
+                failed_reuse = True
 
         if self.planner is not None and not history and not images and _needs_plan(task):
             plan = await self.planner.plan(
@@ -1077,9 +1081,15 @@ class Agent:
             task = existing["task"]
             self._live_session_id = session_id
 
+        if failed_reuse:
+            # 重放失败写进会话，模型接着这条链往下修；但不许把失败调用当"已执行过"跳过
+            history = self.sessions.messages(session_id)
+            self._allow_replay = False
+
         # 只有在真正恢复已有进度的会话时才允许回放工具结果；
         # 单次运行内模型重复发起同一调用属于用户意图，照常执行。
-        self._allow_replay = bool(history)
+        if not failed_reuse:
+            self._allow_replay = bool(history)
 
         assert session_id is not None
         self.audit.append(session_id, "start", task=task, resumed=bool(history))
