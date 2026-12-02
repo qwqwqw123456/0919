@@ -15,6 +15,16 @@ from .planner import _DANGEROUS, _UNBOUNDED, _UNBOUNDED_RE
 
 _SHELL_TOOLS = frozenset({"script.run_shell", "host.sandbox_execute_bash"})
 
+# Python 里 os.walk("/")、Path("/").rglob("*")、glob("/**") 同样是全盘遍历，
+# 只是不含 "du -a /" 这种字面串，正则单独兜一层。
+_UNBOUNDED_WALK = re.compile(
+    r"os\.walk\s*\(\s*[fr]?['\"](?:/|//)['\"]", re.IGNORECASE
+)
+_UNBOUNDED_PATH = re.compile(
+    r"\(\s*[fr]?['\"](?:/|//)['\"]\s*\)\s*\.rglob", re.IGNORECASE
+)
+_UNBOUNDED_GLOB = re.compile(r"glob\.(?:glob|iglob)\s*\(\s*[fr]?['\"]/?\*\*", re.IGNORECASE)
+
 # `du -a /` 这类写在 argv 列表里也会被执行，不能只查字符串子串
 _UNBOUNDED_ARGV = re.compile(
     r"\[\s*['\"]du['\"].*?['\"]-a", re.IGNORECASE | re.DOTALL
@@ -43,7 +53,13 @@ def _check_text(text: str, *, python: bool) -> str | None:
                 f"含无界扫描 `{token}`，实测会超时；"
                 "限定路径与深度（du -x --max-depth=1 <路径>、os.scandir 单层）。"
             )
-    if _UNBOUNDED_RE.search(text) or _UNBOUNDED_ARGV.search(text):
+    if (
+        _UNBOUNDED_RE.search(text)
+        or _UNBOUNDED_ARGV.search(text)
+        or _UNBOUNDED_WALK.search(text)
+        or _UNBOUNDED_PATH.search(text)
+        or _UNBOUNDED_GLOB.search(text)
+    ):
         return (
             "含无界扫描（du -a / 或 find / 一类），实测会超时；"
             "限定路径与深度（du -x --max-depth=1 <路径>、os.scandir 单层）。"

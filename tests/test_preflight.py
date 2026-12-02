@@ -24,6 +24,12 @@ def test_dangerous_blocked():
     assert check("script.run_shell", {"command": "rm -rf /"})
 
 
+def test_python_walk_from_root_blocked():
+    assert check("script.run_python", {"code": "import os\nfor r, d, f in os.walk('/'): pass"})
+    assert check("script.run_python", {"code": "from pathlib import Path\nPath('/').rglob('*')"})
+    assert check("script.run_python", {"code": "import glob\nglob.glob('/**', recursive=True)"})
+
+
 def test_plain_readonly_passes():
     assert check("host.sandbox_execute_bash", {"command": "ls -la /home"}) is None
     code = "import os\nprint(sum(1 for _ in os.scandir('/home')))"
