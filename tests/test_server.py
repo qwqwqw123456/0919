@@ -43,7 +43,9 @@ def test_health_reports_host_bridge(tmp_path) -> None:
     with TestClient(create_app(_config(tmp_path, "s3cret"))) as client:
         health = client.get("/api/health", headers={"Authorization": "Bearer s3cret"}).json()
         bridge = health["host_bridge"]
-        assert set(bridge) == {"configured", "url", "fallback", "native_tools", "healthy"}
+        assert set(bridge) == {
+            "configured", "url", "fallback", "native_tools", "healthy", "mode", "exec_local"
+        }
         assert isinstance(bridge["native_tools"], int)
         assert bridge["healthy"] == (bridge["native_tools"] > 0)
 

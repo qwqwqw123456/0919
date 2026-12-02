@@ -142,22 +142,28 @@ class Runtime:
                 capabilities_path=bridge_cfg.get("capabilities_path", "/capabilities"),
                 policy=perf,
             )
-        # All native capabilities (browser, desktop, notifications, clipboard,
-        # media, ...) come from one discovered manifest. No hardcoded list.
-        registry.add_source(NativeSource(bridge, fallback=bridge_cfg.get("fallback", True)))
-
         try:
             script_risk = Risk(config.script_risk)
         except ValueError:
             script_risk = Risk.REVERSIBLE
         cancel_event = asyncio.Event()
+        script_source = ScriptSource(
+            config.workspace,
+            risk=script_risk,
+            max_cpu_seconds=config.script_max_cpu,
+            cancel_event=cancel_event,
+            extra_roots=list(getattr(config, "shell_roots", []) or []),
+        )
+        registry.add_source(script_source)
+
+        # All native capabilities (browser, desktop, notifications, clipboard,
+        # media, ...) come from one discovered manifest. No hardcoded list.
+        # 宿主桥不可达时，命令/代码这两个通用执行器落到本机执行，别让整单失败。
         registry.add_source(
-            ScriptSource(
-                config.workspace,
-                risk=script_risk,
-                max_cpu_seconds=config.script_max_cpu,
-                cancel_event=cancel_event,
-                extra_roots=list(getattr(config, "shell_roots", []) or []),
+            NativeSource(
+                bridge,
+                fallback=bridge_cfg.get("fallback", True),
+                local_exec=script_source.call_tool,
             )
         )
 
@@ -280,6 +286,7 @@ class Runtime:
             registry=registry,
             provider=provider,
             policy=policy,
+            model_step_timeout=getattr(config, "model_step_timeout", 90.0),
             sessions=sessions,
             audit=audit,
             memory=memory,

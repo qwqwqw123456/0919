@@ -37,6 +37,9 @@ class CapabilityRegistry:
     def add_source(self, source: CapabilitySource) -> None:
         self._sources[source.name] = source
 
+    def source(self, name: str) -> CapabilitySource | None:
+        return self._sources.get(name)
+
     def has_source(self, name: str) -> bool:
         return name in self._sources
 

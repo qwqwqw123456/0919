@@ -136,6 +136,7 @@ class Config:
     watch_task: str = ""               # 变更触发任务模板，占位符 {path}/{event}；空=只广播事件不起任务
     watch_suffixes: list[str] = field(default_factory=list)  # 只监听这些后缀，空=全部
     max_steps: int = 12
+    model_step_timeout: float = 90.0    # 单次模型调用的硬上限：端点挂着不回也不会让会话永远 running
     max_calls: int = 0                 # 单次运行模型调用预算，0 表示不限
     max_tokens: int = 0                # 单次运行 token 预算，0 表示不限
     # 自主推进（autonomy tick --execute）单独上闸：无人值守跑，默认按次封顶，避免一次烧穿额度
@@ -338,6 +339,7 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.guard_abort_seconds = max(0.0, float(guard.get("abort_seconds", cfg.guard_abort_seconds)))
         cfg.guard_warn_tokens = max(0, int(guard.get("warn_tokens", cfg.guard_warn_tokens)))
         cfg.max_steps = int(data.get("max_steps", cfg.max_steps))
+        cfg.model_step_timeout = float(data.get("model_step_timeout", cfg.model_step_timeout))
         cfg.max_calls = max(0, int(data.get("max_calls", cfg.max_calls)))
         cfg.max_tokens = max(0, int(data.get("max_tokens", cfg.max_tokens)))
         cfg.background_concurrency = max(1, int(data.get("background_concurrency", cfg.background_concurrency)))

@@ -380,12 +380,19 @@ def create_app(config: Config) -> FastAPI:
         native = [
             spec for spec in runtime.registry.list_tools() if getattr(spec, "source", "") == "native"
         ]
+        native_source = runtime.registry.source("native")
+        mode = str(getattr(native_source, "_mode", "") or "")
+        # 桥连不上但本地能跑命令 → 能力没塌，但宿主侧（浏览器/桌面）确实没了，
+        # 别把这种情况报成 healthy，否则「任务莫名失败」永远查不到源头。
+        local_only = mode == "local exec only"
         return {
             "configured": bool(cfg.get("enabled") and cfg.get("url")),
             "url": str(cfg.get("url") or ""),
             "fallback": bool(cfg.get("fallback", True)),
             "native_tools": len(native),
-            "healthy": len(native) > 0,
+            "mode": mode,
+            "exec_local": local_only,
+            "healthy": len(native) > 0 and not local_only,
         }
 
     @app.get("/api/health")

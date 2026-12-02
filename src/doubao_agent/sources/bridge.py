@@ -14,6 +14,18 @@ class HostBridge(Protocol):
 
     async def invoke(self, capability: str, payload: dict[str, Any]) -> Any: ...
 
+    async def probe(self) -> bool:
+        """宿主桥是否真的活着（连不上就是连不上，别让上层以为空清单也是正常）。"""
+        try:
+            response = await self._client.get(
+                f"{self.url}{self.capabilities_path}",
+                headers=self._headers(),
+                timeout=self._probe_timeout(),
+            )
+            return response.status_code < 500
+        except Exception:  # noqa: BLE001 - 探活失败按不可达处理
+            return False
+
     async def list_capabilities(self) -> list[dict[str, Any]]: ...
 
     async def aclose(self) -> None: ...

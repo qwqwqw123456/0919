@@ -390,6 +390,7 @@ class Agent:
         usage: UsageMeter | None = None,
         context_limit: int = 40,
         cancel_event: asyncio.Event | None = None,
+        model_step_timeout: float = 90.0,
         working: WorkingMemory | None = None,
         repair_rounds: int = 1,
         fallback_provider: ModelProvider | None = None,
@@ -448,6 +449,7 @@ class Agent:
         self.working = working
         self.repair_rounds = repair_rounds
         self.cancel_event = cancel_event or asyncio.Event()
+        self.model_step_timeout = float(model_step_timeout or 0)
         # 本轮真正在跑的会话：异常逃逸时用它把会话从 running 收成 failed，避免悬挂。
         self._live_session_id: str | None = None
         # 端点兜底：默认不降级（不静默换模型），由配置显式开启备用 provider。
@@ -511,10 +513,13 @@ class Agent:
             attempts = (model_spec.retries if model_spec is not None else self.provider_retries) + 1
             for attempt in range(attempts):
                 try:
+                    # 端点挂起（例如只发 keepalive 不发内容）会让会话一直 running：给单次调用兜个硬上限
+                    budget = self.model_step_timeout
                     if on_delta is not None and hasattr(self.provider, "complete_stream"):
-                        reply = await self.provider.complete_stream(trimmed, tools, on_delta)
+                        call = self.provider.complete_stream(trimmed, tools, on_delta)
                     else:
-                        reply = await self.provider.complete(trimmed, tools)
+                        call = self.provider.complete(trimmed, tools)
+                    reply = await asyncio.wait_for(call, budget) if budget > 0 else await call
                     self._record_usage(reply.get("usage"))
                     usage_attrs = self._last_usage_attrs
                     self.last_degraded = None
@@ -529,7 +534,9 @@ class Agent:
                         await asyncio.sleep(self.retry_delay * (attempt + 1))
             if self.fallback_provider is not None:
                 try:
-                    reply = await self.fallback_provider.complete(trimmed, tools)
+                    budget = self.model_step_timeout
+                    call = self.fallback_provider.complete(trimmed, tools)
+                    reply = await asyncio.wait_for(call, budget) if budget > 0 else await call
                 except Exception as exc:  # noqa: BLE001
                     raise RuntimeError(
                         f"主备模型均不可用：{_describe(last_error)} / {_describe(exc)}"
