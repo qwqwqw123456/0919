@@ -38,3 +38,48 @@ def test_plain_readonly_passes():
 
 def test_other_tools_untouched():
     assert check("system.status", {}) is None
+
+
+def test_l0_bash_allows_only_readonly():
+    """L0 语义的工具只能跑“看一眼”的命令。"""
+    ok = [
+        "ls -la /home",
+        "df -h 2>&1 | head -3",
+        "du -x --max-depth=1 /home 2>/dev/null | sort -rn | head -5",
+        "ps aux | grep python",
+        "git status --short",
+        "cat /home/user/x.log | wc -l",
+    ]
+    for cmd in ok:
+        assert check("host.sandbox_execute_bash", {"cmd": cmd}) is None, cmd
+    blocked = [
+        "echo hi > /tmp/x",
+        "python3 -c 'print(1)'",
+        "curl https://example.com",
+        "ls $(whoami)",
+        "systemctl restart agent",
+        "rm -rf /tmp/y",
+    ]
+    for cmd in blocked:
+        assert check("host.sandbox_execute_bash", {"cmd": cmd}), cmd
+
+
+def test_script_shell_still_open_for_writes():
+    """写通道没被白名单堵死，只是走了 L1 审计。"""
+    assert check("script.run_shell", {"command": "echo hi > /tmp/x"}) is None
+
+
+def test_egress_default_only_local(monkeypatch):
+    import doubao_agent.core.preflight as pf
+
+    monkeypatch.setenv("AGENT_EGRESS_ALLOW", "")
+    assert pf.check("script.run_shell", {"command": "curl http://127.0.0.1:8765/api/health"}) is None
+    assert pf.check("script.run_shell", {"command": "curl https://api.github.com/user"})
+
+
+def test_egress_allowlist_hits(monkeypatch):
+    import doubao_agent.core.preflight as pf
+
+    monkeypatch.setenv("AGENT_EGRESS_ALLOW", "github.com")
+    assert pf.check("script.run_shell", {"command": "curl https://api.github.com/user"}) is None
+    assert pf.check("script.run_shell", {"command": "curl https://evil.example.org/x"})

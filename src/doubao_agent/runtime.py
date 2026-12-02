@@ -96,6 +96,10 @@ class Runtime:
         # 策略层：网络通信 / 模型等待的超时、重试、退避、轮询集中在一处，运行期可热改。
         perf_path = str(config.config_path) if str(config.config_path) else None
         perf = SpeedPolicy(perf_path)
+        # 出口策略交给执行前检查读：默认只允许本机，外部域名必须显式列进 egress_allow。
+        import os as _os
+
+        _os.environ["AGENT_EGRESS_ALLOW"] = ",".join(getattr(config, "egress_allow", []) or [])
         cache_ttl = config.tool_cache_ttl if config.tool_cache_enabled else 0.0
         registry = CapabilityRegistry(
             cache_ttl=cache_ttl,

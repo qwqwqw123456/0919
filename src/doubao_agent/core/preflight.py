@@ -14,6 +14,36 @@ from typing import Any
 from .planner import _DANGEROUS, _UNBOUNDED, _UNBOUNDED_RE
 
 _SHELL_TOOLS = frozenset({"script.run_shell", "host.sandbox_execute_bash"})
+# L0 语义的工具：它对外承诺“只读探测”，就必须真的只跑只读命令。
+_READONLY_BASH = frozenset({"host.sandbox_execute_bash"})
+
+# 只读命令白名单：黑名单永远漏一个，白名单只放“看一眼”的动词。
+_READONLY_BIN = frozenset({
+    "ls", "cat", "head", "tail", "stat", "file", "du", "df", "ps", "ss", "netstat",
+    "free", "uptime", "uname", "id", "whoami", "pwd", "echo", "printf", "wc",
+    "grep", "egrep", "fgrep", "find", "sort", "uniq", "cut", "awk", "sed", "tr",
+    "nl", "tree", "jq", "lsof", "mount", "lsblk", "blkid", "hostname", "date",
+    "test", "true", "false", "readlink", "realpath", "basename", "dirname",
+    "md5sum", "sha256sum", "diff", "which", "type", "sleep",
+})
+# 多词命令只放只读子命令，`git checkout` 这种写操作不在列
+_READONLY_SUB = {
+    "git": {"status", "log", "diff", "show", "rev-parse", "branch", "remote", "describe", "blame"},
+    "systemctl": {"status", "list-units", "show", "is-active", "list-timers"},
+    "docker": {"ps", "images", "logs", "inspect", "stats", "version", "info"},
+    "journalctl": set(),  # 全部只读
+}
+# 出网动作：默认全拒，域名要靠人工授权，别让模型自己决定能连哪
+_EGRESS_BIN = frozenset({
+    "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "telnet",
+    "pip", "pip3", "apt", "apt-get", "npm", "yarn", "pnpm", "gem", "go", "cargo",
+})
+
+_SEG_SPLIT = re.compile(r"(\|\||&&|;|\|)")
+
+# 出口策略：默认只允许本机，外部域名必须写进 agent.yaml 的 egress_allow。
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
+_URL = re.compile(r"https?://[^\s'\"]+", re.IGNORECASE)
 _CODE_TOOLS = frozenset({"script.run_python", "host.sandbox_execute_code"})
 
 # Python 代码里不用 shell 重定向语法判定（print("a > b") 会被误杀），
@@ -85,6 +115,84 @@ def _check_text(text: str, *, python: bool) -> str | None:
     return None
 
 
+def _egress_allow() -> set[str]:
+    import os
+
+    raw = os.environ.get("AGENT_EGRESS_ALLOW", "")
+    return {item.strip().lower() for item in raw.split(",") if item.strip()}
+
+
+def _host_of(url: str) -> str:
+    body = url.split("//", 1)[-1]
+    for sep in ("/", "?", "#", ":"):
+        body = body.split(sep, 1)[0]
+    return body.strip().lower()
+
+
+def check_egress(text: str) -> str | None:
+    """命令或代码里的出网目标：本机放行，其余必须命中白名单。"""
+    allow = _egress_allow()
+    for url in _URL.findall(text):
+        host = _host_of(url)
+        if not host or host in _LOCAL_HOSTS:
+            continue
+        if not any(host == item or host.endswith("." + item) for item in allow):
+            return f"出网目标 `{host}` 未授权：需要联网请把它加进 agent.yaml 的 egress_allow。"
+    return None
+
+
+def _segments(command: str) -> list[str]:
+    parts = _SEG_SPLIT.split(command)
+    segments = []
+    for part in parts:
+        stripped = part.strip()
+        if not stripped or stripped in ("|", "||", "&&", ";"):
+            continue
+        # 2>&1、>/dev/null 这类不是命令，直接跳过
+        if stripped.startswith("2>") or stripped.startswith(">") or stripped.startswith("<"):
+            continue
+        segments.append(stripped)
+    return segments
+
+
+def check_readonly_command(command: str) -> str | None:
+    """host.sandbox_execute_bash 的硬白名单：只读才放行。
+
+    L0 意味着“看一眼不会改任何东西”。做不到就退回 L1 通道（script.run_shell），
+    让这次动作带上写入审计，而不是靠一个“只读”标签糊过去。
+    """
+    cmd = (command or "").strip()
+    if not cmd:
+        return "命令为空。"
+    # 命令替换能把任意东西塞进一条“看起来只读”的命令里
+    if "$(" in cmd or "`" in cmd:
+        return "含命令替换（$(...)/反引号），会绕过只读白名单；去掉它或改用 script.run_shell。"
+    if re.search(r"(?<![0-9&])>(?!&|=)\s*/?[^\s|;&>]*\S", cmd) and not re.search(r">\s*/dev/null", cmd):
+        return "含输出重定向（写文件），改用 script.run_shell 并在会话里说明要写哪个文件。"
+    for seg in _segments(cmd):
+        tokens = seg.split()
+        # 去掉 env 前缀与 sudo
+        while tokens and tokens[0] in ("sudo", "env", "time", "nice", "nohup"):
+            tokens = tokens[1:]
+        if not tokens:
+            continue
+        head = tokens[0].rsplit("/", 1)[-1]
+        if head in _EGRESS_BIN:
+            return f"含出网命令 `{head}`：默认不放行，需要联网请明确申请授权目标。"
+        if head not in _READONLY_BIN and head not in _READONLY_SUB:
+            return (
+                f"`{head}` 不在只读白名单：host.sandbox_execute_bash 只跑只看不改的命令。"
+                "需要执行/写文件请改用 script.run_shell（L1，会留审计）。"
+            )
+        allowed_sub = _READONLY_SUB.get(head)
+        if allowed_sub:
+            sub = tokens[1] if len(tokens) > 1 else ""
+            sub = sub.lstrip("-")
+            if sub not in allowed_sub:
+                return f"`{head} {sub}` 不是只读子命令，改用 script.run_shell。"
+    return None
+
+
 def check_readonly(tool: str, arguments: dict[str, Any] | None) -> str | None:
     """配方重放判定：在通用检查之上，再要求命令/代码里没有写动作。"""
     blocker = check(tool, arguments)
@@ -107,8 +215,19 @@ def check(tool: str, arguments: dict[str, Any] | None) -> str | None:
     """返回拦截原因；None 表示放行。只覆盖会直接执行命令/脚本的工具。"""
     args = arguments or {}
     if tool in _CODE_TOOLS:
-        return _check_text(str(args.get("code") or ""), python=True)
+        code = str(args.get("code") or "")
+        blocker = _check_text(code, python=True)
+        if blocker:
+            return blocker
+        return check_egress(code)
     if tool in _SHELL_TOOLS:
         command = str(args.get("command") or args.get("cmd") or "")
-        return _check_text(command, python=False)
+        blocker = _check_text(command, python=False)
+        if blocker:
+            return blocker
+        blocker = check_egress(command)
+        if blocker:
+            return blocker
+        if tool in _READONLY_BASH:
+            return check_readonly_command(command)
     return None

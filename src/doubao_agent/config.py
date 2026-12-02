@@ -89,6 +89,7 @@ class Config:
     # 同一步骤判「没进展」后的冷却秒数，避免重启/巡检时原地重开同一任务
     autopilot_dedupe_seconds: float = 0.0
     # 允许 shell 进入的额外根目录（例如代码仓库）；空表示只限工作区。敏感路径拦截不受影响。
+    egress_allow: list[str] = field(default_factory=list)       # 允许出网的域名/主机，空表示只允许本机
     shell_roots: list[str] = field(default_factory=list)        # 脚本 CPU 时间上限（秒），0 表示不限
     record_recipes: bool = True        # 成功任务自动录制为可零模型回放的配方
     evolution_enabled: bool = True     # 技能用量遥测 + 生命周期审计（抄自 Hermes curator）
@@ -271,6 +272,9 @@ def load_config(path: str | Path | None = None) -> Config:
                 cfg.toolbox_catalog = Path(str(catalog)).expanduser()
         cfg.script_risk = data.get("script_risk", cfg.script_risk)
         cfg.script_max_cpu = float(data.get("script_max_cpu", cfg.script_max_cpu))
+        egress = data.get("egress_allow") or []
+        if isinstance(egress, (list, tuple)):
+            cfg.egress_allow = [str(item).strip().lower() for item in egress if str(item).strip()]
         roots = data.get("shell_roots") or []
         if isinstance(roots, (list, tuple)):
             cfg.shell_roots = [str(item) for item in roots if str(item).strip()]

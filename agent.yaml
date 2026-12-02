@@ -20,6 +20,8 @@ toolbox:
   enabled: true
   catalog: toolbox.yaml
 script_max_cpu: 0
+# 允许出网的外部域名（空 = 只允许 127.0.0.1/localhost）。要联网就把目标域名加进来，逗号一项一个。
+egress_allow: []
 shell_roots:
 - /home/user/Doubao/chats/1413030229010434   # 代码仓库在交付目录下，shell 要能进去跑 git/测试
 record_recipes: true
