@@ -32,25 +32,12 @@ def build_provider(cfg: dict[str, Any], bridge: Any = None, policy: Any = None) 
             temperature=float(cfg.get("temperature", 0.2)),
         )
     if provider == "litellm":
-        base_url = str((cfg or {}).get("base_url") or "").strip()
-        try:
-            from .litellm_impl import LiteLLMProvider
-
-            if not base_url:
-                raise ValueError("model.base_url 为空")
-            return LiteLLMProvider(
-                base_url=base_url,
-                api_key=cfg.get("api_key", ""),
-                api_key_env=cfg.get("api_key_env", "OPENAI_API_KEY"),
-                model=cfg.get("model", "gpt-4o-mini"),
-                temperature=float(cfg.get("temperature", 0.2)),
-                policy=policy,
-            )
-        except Exception as exc:  # noqa: BLE001 - 库没装或地址缺失就退回自写通道，不炸启动
-            import sys
-
-            print(f"[warn] model.provider=litellm 不可用（{exc}），退回 openai_compat", file=sys.stderr)
-            provider = "openai"
+        # 这条通道已删除：LiteLLM 自带连接池，在本机代理环境实测 4/6 次断流（MidStreamFallbackError），
+        # 真实任务 240 秒零输出。显式报错而不是静默退回，避免配置写着 litellm 却跑在别处。
+        raise ValueError(
+            "model.provider=litellm 已移除（本机实测断流 4/6）；请改回 openai，"
+            "或换到无代理直连环境并重新验证 20 次以上"
+        )
 
     if provider in ("openai", "openai-compatible", "openai_compat"):
         from .openai_compat import OpenAICompatProvider

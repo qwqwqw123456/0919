@@ -90,3 +90,13 @@ def test_overview_bundles_sessions_and_audit(tmp_path):
     warm = _overview(str(tmp_path), str(db), str(runs), "2026-12-02")
     assert time.perf_counter() - start < 0.5
     assert warm["audit"]["matched"] == 1
+
+
+def test_litellm_provider_is_explicitly_rejected():
+    """通道已删除：配置写 litellm 必须直接报错，不许静默退回 mock 或别的通道。"""
+    import pytest
+
+    from doubao_agent.providers import build_provider
+
+    with pytest.raises(ValueError, match="litellm"):
+        build_provider({"provider": "litellm", "base_url": "https://x/v1"})
