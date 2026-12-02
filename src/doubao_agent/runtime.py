@@ -298,6 +298,7 @@ class Runtime:
             sample_rate=config.calibration_sample_rate,
             pipeline_only_risk=config.pipeline_only_risk,
             guard_abort_seconds=config.guard_abort_seconds,
+            persona=config.persona,
             guard_warn_tokens=config.guard_warn_tokens,
             workspace=str(config.workspace),
         )
@@ -426,6 +427,7 @@ class Runtime:
             skills=self.skills,
             sample_rate=self.config.calibration_sample_rate,
             workspace=str(self.config.workspace),
+            persona=self.config.persona,
         )
         if self.config.pipeline_enabled:
             spawned.pipeline = Pipeline(

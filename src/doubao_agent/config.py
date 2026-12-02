@@ -148,6 +148,8 @@ class Config:
     port: int = DEFAULT_PORT
     serve_host: str = "127.0.0.1"      # 控制台监听地址：默认只绑回环，绑全网必须同时配 auth_token
     auth_token: str = ""               # 控制台 /api 鉴权令牌；为空表示不鉴权（仅限本机）
+    persona_file: str = ""             # 专家人设文件（相对配置目录）；只注入可变段，不动静态提示
+    persona: str = ""                  # load 时从 persona_file 读入的人设正文
     a2a_allow: list[str] = field(default_factory=lambda: ["127.0.0.1", "localhost", "::1"])  # A2A 出站白名单
     model: dict[str, Any] = field(default_factory=dict)
     model_fallback: dict[str, Any] = field(default_factory=dict)  # 备用真实 provider 配置，结构同 model；空=不启用
@@ -350,6 +352,15 @@ def load_config(path: str | Path | None = None) -> Config:
             dict(item) for item in data.get("auto_approve", []) if isinstance(item, dict)
         ]
         cfg.rules_file = str(data.get("rules_file", "") or "")
+        cfg.persona_file = str(data.get("persona_file", "") or "")
+        if cfg.persona_file:
+            persona_path = Path(os.path.expanduser(cfg.persona_file))
+            if not persona_path.is_absolute():
+                persona_path = cfg_path.parent / persona_path
+            try:
+                cfg.persona = persona_path.read_text("utf-8").strip()
+            except OSError:
+                cfg.persona = ""
         cfg.mcp_servers = _parse_mcp(data.get("mcp_servers", []))
         cfg.mcp_auto_discover = bool(data.get("mcp_auto_discover", cfg.mcp_auto_discover))
         cfg.mcp_host_prefixes = [str(x) for x in data.get("mcp_host_prefixes", cfg.mcp_host_prefixes)]

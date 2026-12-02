@@ -355,7 +355,10 @@ class Agent:
         guard_abort_seconds: float = 1800.0,
         guard_warn_tokens: int = 500_000,
         workspace: str = "",
+        persona: str = "",
     ) -> None:
+        # 专家人设：只作为可变段注入，不污染静态 SYSTEM_PROMPT（保前缀缓存）
+        self.persona = str(persona or "").strip()
         self.registry = registry
         self.provider = provider
         self.policy = policy
@@ -519,6 +522,9 @@ class Agent:
         self._recalled_ids = [item["id"] for item in preferences + recalled]
 
         sections: list[str] = []
+        # 人设排最前：身份口径决定后面怎么读任务，放中间会被具体上下文抢权重
+        if self.persona:
+            sections.append(self.persona)
         profile_text = self.profile.context_text() if self.profile is not None else ""
         if profile_text:
             sections.append(profile_text)
