@@ -1,0 +1,106 @@
+{
+ "total": 21994,
+ "generic_list": {
+  "cli.py": [
+   2551,
+   "Typer/Click 命令行"
+  ],
+  "server/app.py": [
+   887,
+   "FastAPI 路由/中间件"
+  ],
+  "config.py": [
+   479,
+   "pydantic-settings"
+  ],
+  "core/knowledge.py": [
+   343,
+   "sqlite-vec / chroma + 成熟分块器"
+  ],
+  "core/memory.py": [
+   336,
+   "mem0 / zep 记忆层"
+  ],
+  "providers/openai_compat.py": [
+   314,
+   "LiteLLM"
+  ],
+  "voice/engines.py": [
+   306,
+   "whisper / edge-tts 封装"
+  ],
+  "core/calibration.py": [
+   251,
+   "sklearn 校准"
+  ],
+  "sources/http_api.py": [
+   239,
+   "httpx / OpenAPI 客户端"
+  ],
+  "sources/mcp.py": [
+   246,
+   "官方 MCP SDK"
+  ],
+  "core/scheduler.py": [
+   242,
+   "APScheduler"
+  ],
+  "core/multimodal.py": [
+   250,
+   "多模态 SDK"
+  ],
+  "core/a2a_client.py": [
+   247,
+   "A2A 官方 SDK"
+  ],
+  "core/a2a.py": [
+   373,
+   "A2A 官方 SDK"
+  ],
+  "voice/session.py": [
+   223,
+   "VAD / 流式语音库"
+  ],
+  "sources/voice.py": [
+   282,
+   "语音通道封装"
+  ],
+  "providers/host.py": [
+   105,
+   "httpx + 宿主 SDK"
+  ],
+  "providers/embedding.py": [
+   59,
+   "embedding SDK"
+  ],
+  "providers/mock.py": [
+   24,
+   "测试桩"
+  ],
+  "core/coordinator.py": [
+   230,
+   "编排框架"
+  ],
+  "core/outbound.py": [
+   219,
+   "httpx 重试/限流（tenacity）"
+  ],
+  "core/secrets.py": [
+   209,
+   "keyring / 现成脱敏库"
+  ],
+  "registry.py": [
+   206,
+   "插件注册表（entrypoints）"
+  ],
+  "skills.py": [
+   208,
+   "技能加载器"
+  ],
+  "sources/skill.py": [
+   202,
+   "技能加载器"
+  ]
+ },
+ "generic_sum": 9031
+}
