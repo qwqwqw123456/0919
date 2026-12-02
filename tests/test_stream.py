@@ -157,3 +157,12 @@ def test_watchdog_disarms_after_first_token():
     prov = OpenAICompatProvider(base_url="https://x", api_key="k", model="m", client=client, first_token_timeout=0.2)
     reply = asyncio.run(prov.complete_stream([{"role": "user", "content": "hi"}], []))
     assert reply["content"] == "ab"
+
+
+def test_marker_only_answer_is_rejected():
+    from doubao_agent.core.agent import _marker_only
+
+    assert _marker_only("<<UNTRUSTED:abc123>>")
+    assert _marker_only(" <<UNTRUSTED:abc123>> \n<<END:abc123>> ")
+    assert not _marker_only("<<UNTRUSTED:abc>>\n结论：工作树干净\n<<END:abc>>")
+    assert not _marker_only("工作树干净")

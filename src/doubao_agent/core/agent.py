@@ -104,6 +104,14 @@ def _wrap_tool_output(text: str, nonce: str = "") -> str:
     return f"<<UNTRUSTED:{nonce}>>\n{body}\n<<END:{nonce}>>"
 
 
+def _marker_only(text: str) -> bool:
+    """回答是否只剩不可信边界标记（实测模型偶发只回 <<UNTRUSTED:xx>>，等于零信息）。"""
+    stripped = _MARK_RE.sub("", text or "").strip()
+    if stripped:
+        return False
+    return bool(_MARK_RE.search(text or ""))
+
+
 def _nonce_notice(nonce: str) -> str:
     return (
         f"本轮不可信数据边界标记为 <<UNTRUSTED:{nonce}>> … <<END:{nonce}>>。"
@@ -1094,6 +1102,10 @@ class Agent:
 
             if not tool_calls:
                 answer = content or ""
+                # 只回边界标记 = 零信息，和空回复同罪：逼它重答，不能拿标记当结论交出去
+                if _marker_only(answer):
+                    self.audit.append(session_id, "marker_only_answer", step=step)
+                    answer = ""
                 # 空回复当完成，是把没干活交成"已交付"。逼它再答一次，连续两次空就认失败
                 if not answer.strip():
                     self._empty_replies = getattr(self, "_empty_replies", 0) + 1

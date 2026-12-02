@@ -161,3 +161,12 @@ def test_shell_can_enter_explicit_root_but_not_elsewhere(tmp_path):
         assert "outside allowed roots" in str(exc)
     else:
         raise AssertionError("工作区外未放行路径必须被拒")
+
+
+def test_scrub_keeps_numeric_ids(monkeypatch):
+    """纯数字账号/会话 ID 不该被当成密钥替换，否则路径会被打花。"""
+    from doubao_agent.core.proc import scrub_text
+
+    monkeypatch.setenv("DOUBAO_OFFICE_SESSION_ID", "1413030229010434")
+    text = "路径 /home/user/Doubao/chats/1413030229010434/doubao-agent"
+    assert "1413030229010434" in scrub_text(text)

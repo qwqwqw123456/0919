@@ -92,6 +92,10 @@ def scrub_text(text: str) -> str:
     for key, value in os.environ.items():
         if len(value) < 12 or not _SENSITIVE.search(key):
             continue
+        # 纯数字长串几乎都是账号/会话 ID：替换只会把路径打花（实测把 /chats/<id>/ 变成 <redacted>），
+        # 且这类值本来就不是密钥，不参与脱敏。
+        if value.isdigit():
+            continue
         if value in text:
             text = text.replace(value, f"<redacted:{key}>")
     return text
