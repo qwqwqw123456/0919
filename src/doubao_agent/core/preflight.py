@@ -44,6 +44,8 @@ _SEG_SPLIT = re.compile(r"(\|\||&&|;|\|)")
 # 出口策略：默认只允许本机，外部域名必须写进 agent.yaml 的 egress_allow。
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 _URL = re.compile(r"https?://[^\s'\"]+", re.IGNORECASE)
+# 不带协议的本机目标（curl 127.0.0.1:8765/api/health）也要认出来
+_HOSTPORT = re.compile(r"\b((?:\d{1,3}\.){3}\d{1,3}|localhost)(?::\d+)?(?:/[^\s'\"]*)?", re.I)
 _CODE_TOOLS = frozenset({"script.run_python", "host.sandbox_execute_code"})
 
 # Python 代码里不用 shell 重定向语法判定（print("a > b") 会被误杀），
@@ -180,6 +182,13 @@ def check_readonly_command(command: str) -> str | None:
             continue
         head = tokens[0].rsplit("/", 1)[-1]
         if head in _EGRESS_BIN:
+            # curl/wget 打本机端口是常规探活：只要目标全是本机就放行，别误伤
+            if head in ("curl", "wget"):
+                targets = [(_host_of(u) or "") for u in _URL.findall(cmd)] or [
+                    m.group(1) for m in _HOSTPORT.finditer(cmd)
+                ]
+                if targets and all(t in _LOCAL_HOSTS for t in targets):
+                    continue
             return f"含出网命令 `{head}`：默认不放行，需要联网请明确申请授权目标。"
         if head not in _READONLY_BIN and head not in _READONLY_SUB:
             return (
