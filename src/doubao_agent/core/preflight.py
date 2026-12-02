@@ -1,0 +1,62 @@
+"""工具调用前的硬检查。
+
+规划器出计划时已经校验过一遍（validate_plan），但主循环里模型是可以
+直接调 script.run_python / run_shell / host.sandbox_execute_bash 的——
+历史上 19 次脚本全失败（语法错）、du -a / 扫盘超时，都是这条路漏出去的。
+教训只有变成“调用前不放行”才算学到，所以这里把同一套规则下沉到执行层。
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from .planner import _DANGEROUS, _UNBOUNDED, _UNBOUNDED_RE
+
+_SHELL_TOOLS = frozenset({"script.run_shell", "host.sandbox_execute_bash"})
+
+# `du -a /` 这类写在 argv 列表里也会被执行，不能只查字符串子串
+_UNBOUNDED_ARGV = re.compile(
+    r"\[\s*['\"]du['\"].*?['\"]-a", re.IGNORECASE | re.DOTALL
+)
+
+
+def _check_text(text: str, *, python: bool) -> str | None:
+    if python:
+        try:
+            compile(text, "<call>", "exec")
+        except SyntaxError as exc:
+            return (
+                f"脚本语法错误（第 {exc.lineno} 行）：{exc.msg}；"
+                "先改成能直接运行的完整脚本，别把报错当结论交付。"
+            )
+    if not text.strip():
+        return "内容为空，没有任何可执行部分。" if python else "命令为空。"
+
+    lowered = text.lower()
+    for token in _DANGEROUS:
+        if token in lowered:
+            return f"包含危险操作 `{token}`，禁止执行；改成只读或可逆步骤。"
+    for token in _UNBOUNDED:
+        if token in text:
+            return (
+                f"含无界扫描 `{token}`，实测会超时；"
+                "限定路径与深度（du -x --max-depth=1 <路径>、os.scandir 单层）。"
+            )
+    if _UNBOUNDED_RE.search(text) or _UNBOUNDED_ARGV.search(text):
+        return (
+            "含无界扫描（du -a / 或 find / 一类），实测会超时；"
+            "限定路径与深度（du -x --max-depth=1 <路径>、os.scandir 单层）。"
+        )
+    return None
+
+
+def check(tool: str, arguments: dict[str, Any] | None) -> str | None:
+    """返回拦截原因；None 表示放行。只覆盖会直接执行命令/脚本的工具。"""
+    args = arguments or {}
+    if tool == "script.run_python":
+        return _check_text(str(args.get("code") or ""), python=True)
+    if tool in _SHELL_TOOLS:
+        command = str(args.get("command") or args.get("cmd") or "")
+        return _check_text(command, python=False)
+    return None

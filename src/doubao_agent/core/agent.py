@@ -606,26 +606,44 @@ class Agent:
         # 判定器再按配置去找就一定判「缺件」。
         sections.insert(0, f"本次运行目录（产物一律落这里，持久区）：{self.audit.runs_dir}/<session_id>/")
         # 教训回灌：失败过的地方必须出现在每次任务的提示里，否则「吸取教训」只是一句空话
-        lessons_block = self._lessons_block()
+        lessons_block = self._lessons_block(task)
         if lessons_block:
             sections.append(lessons_block)
         if not sections:
             return SYSTEM_PROMPT
         return SYSTEM_PROMPT + "\n\n" + "\n\n".join(sections)
 
-    def _lessons_block(self, limit: int = 3) -> str:
-        """把最近的教训压成一段提示；取不到就静默跳过，不影响主流程。"""
+    @staticmethod
+    def _bigrams(text: str) -> set[str]:
+        compact = "".join(ch for ch in text if not ch.isspace() and ch.isalnum())
+        return {compact[i : i + 2] for i in range(len(compact) - 1)}
+
+    def _lessons_block(self, task: str = "", limit: int = 3) -> str:
+        """回灌教训：优先任务相关，没有相关就退回最近两条，别拿无关教训占预算。"""
         try:
             from .longterm import LongTermMemory
 
             if self._longterm is None:
                 self._longterm = LongTermMemory(self.memory.db_path)
-            rows = self._longterm.lessons(limit=limit)
+            rows = self._longterm.lessons(limit=20)
         except Exception:  # noqa: BLE001 - 回灌失败不该阻断任务
             return ""
-        lines = [f"- {str(r.get('lesson') or '').strip()}" for r in rows if str(r.get("lesson") or "").strip()]
-        if not lines:
+        rows = [r for r in rows if str(r.get("lesson") or "").strip()]
+        if not rows:
             return ""
+        picked = rows[:limit]
+        tokens = self._bigrams(task) if task else set()
+        if tokens:
+            scored = []
+            for row in rows:
+                text = f"{row.get('event') or ''}{row.get('judgment') or ''}{row.get('lesson') or ''}"
+                hit = len(tokens & self._bigrams(text))
+                if hit >= 3:
+                    scored.append((hit, row))
+            if scored:
+                scored.sort(key=lambda item: -item[0])
+                picked = [item[1] for item in scored[:limit]]
+        lines = [f"- {str(r.get('lesson') or '').strip()}" for r in picked]
         return "已知教训（已经栽过的坑，这次的做法定要比上回硬）：\n" + "\n".join(lines)
 
     def _skill_hint(self, task: str) -> str:
@@ -1564,6 +1582,13 @@ class Agent:
         if spec is None:
             self.audit.append(session_id, "tool_call", tool=tool_name, ok=False, error="unknown tool")
             return ToolResult(call_id=call_id, ok=False, error=f"unknown tool: {tool_name}")
+
+        from .preflight import check as _preflight
+
+        blocked = _preflight(tool_name, arguments)
+        if blocked:
+            self.audit.append(session_id, "preflight_block", tool=tool_name, reason=blocked)
+            return ToolResult(call_id=call_id, ok=False, error=f"执行前拦截：{blocked}")
 
         call = ToolCall(
             name=tool_name, arguments=arguments, call_id=call_id, cancel_event=self.cancel_event
