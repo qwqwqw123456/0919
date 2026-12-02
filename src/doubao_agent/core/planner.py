@@ -97,6 +97,71 @@ def parse_plan(text: str) -> Plan | None:
     return None
 
 
+
+# 一次规划就到位：执行前先验计划，不许拿"跑一遍再说"当校验手段。
+_DANGEROUS = (
+    "rm -rf /", "mkfs", "dd if=", "> /dev/sd", "shutdown", "reboot",
+    ":(){:|:&};:",
+)
+_UNBOUNDED = (
+    "du -a /", "du -ah /home", "du -a /home", "du -sh /home/user", "find / ",
+    "find /home ", "os.walk('/')", 'os.walk("/")',
+)
+# argv 列表写法（subprocess.run(["du","-a","/"])）绕得过上面的子串匹配，这里按形状再兜一层
+_UNBOUNDED_RE = re.compile(
+    r"(du\W{0,8}-a|find\W{0,8}[\"']?/['\"\s]|os\.walk\(\s*['\"]/['\"])"
+)
+
+
+def validate_plan(plan: Plan | None, tools: list[ToolSpec]) -> str | None:
+    """执行前校验计划；不合规返回原因（给规划器一次重写机会），合规返回 None。"""
+    if plan is None:
+        return "输出不是合法 JSON 计划：请严格按 mode/script/tools 这三种结构之一输出，不要解释文字。"
+    if plan.mode == "answer":
+        return None if plan.answer.strip() else "answer 模式必须给 answer 内容。"
+    if plan.mode == "script":
+        code = plan.code
+        if plan.language == "python":
+            try:
+                compile(code, "<plan>", "exec")
+            except SyntaxError as exc:
+                return f"脚本语法错误（第 {exc.lineno} 行）：{exc.msg}；请输出能直接运行的完整脚本。"
+        lowered = code.lower()
+        for token in _DANGEROUS:
+            if token in lowered:
+                return f"脚本包含危险操作 `{token}`，禁止执行；请改成只读或可逆步骤。"
+        for token in _UNBOUNDED:
+            if token in code:
+                return (
+                    f"脚本含无界扫描 `{token}`，实测会超时；"
+                    "请限定路径与深度（如 du -x --max-depth=1 <路径>、os.scandir 单层）。"
+                )
+        if _UNBOUNDED_RE.search(code):
+            return (
+                "脚本含无界扫描（du -a / 或 find / 一类），实测会超时；"
+                "请限定路径与深度（如 du -x --max-depth=1 <路径>、os.scandir 单层）。"
+            )
+        if not code.strip():
+            return "脚本为空。"
+        return None
+
+    # tools 模式
+    known = {spec.name: spec for spec in tools}
+    known.update({"script.run_python": None, "script.run_shell": None})
+    for index, step in enumerate(plan.steps, 1):
+        tool = step.get("tool", "")
+        spec = known.get(tool)
+        if tool not in known or (spec is None and tool not in ("script.run_python", "script.run_shell")):
+            return f"第 {index} 步工具 `{tool}` 不在可用清单里；只能用清单中的工具名。"
+        if spec is None:
+            continue
+        required = (spec.input_schema or {}).get("required") or []
+        missing = [key for key in required if key not in (step.get("arguments") or {})]
+        if missing:
+            return f"第 {index} 步 `{tool}` 缺少必填参数：{'、'.join(missing)}。"
+    return None
+
+
 class Planner:
     """入口单次规划：一个任务只调用一次模型，之后执行阶段零推理。"""
 
@@ -133,12 +198,30 @@ class Planner:
         if memory_context:
             system += f"\n\n参考记忆：\n{memory_context}"
 
-        reply = await self.provider.complete(
-            [
-                {"role": "system", "content": system},
-                {"role": "user", "content": task},
-            ],
-            [],
-        )
-        self.usage.record(reply.get("usage"))
-        return parse_plan(str(reply.get("content") or ""))
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": task},
+        ]
+        plan: Plan | None = None
+        # 最多两轮：第一轮出计划，校验不过就把原因原样回灌，让它只改那一处。
+        # 校验放在执行之前，是因为执行的试错成本远高于再问模型一次。
+        for attempt in range(2):
+            reply = await self.provider.complete(messages, [])
+            self.usage.record(reply.get("usage"))
+            raw = str(reply.get("content") or "")
+            plan = parse_plan(raw)
+            problem = validate_plan(plan, tools)
+            if problem is None:
+                return plan
+            if attempt == 0:
+                messages.append({"role": "assistant", "content": raw})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"计划没通过执行前校验：{problem}\n"
+                            "只修正这一点，重新输出完整合法 JSON；不要解释、不要换任务。"
+                        ),
+                    }
+                )
+        return None

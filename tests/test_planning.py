@@ -95,3 +95,28 @@ async def test_invalid_plan_falls_back_to_normal_loop(tmp_path) -> None:
     result = await agent.run("随便看看")
     assert result["status"] == "completed"
     assert result.get("planned") is None
+
+
+def test_validate_plan_catches_bad_scripts_and_tools() -> None:
+    """执行前就知道计划会失败，别等跑完烧钱。"""
+    from doubao_agent.core.planner import Plan, validate_plan
+    from conftest import FakeSource, _registry
+
+    import asyncio
+
+    async def build():
+        return await _registry(FakeSource())
+
+    registry = asyncio.run(build())
+    tools = registry.list_tools()
+
+    bad_syntax = Plan(mode="script", code="print('oops'")
+    assert validate_plan(bad_syntax, tools)
+    unbounded = Plan(mode="script", code="import subprocess\nsubprocess.run(['du','-a','/'])")
+    assert validate_plan(unbounded, tools)
+    dangerous = Plan(mode="script", code="import os\nos.system('rm -rf /')")
+    assert validate_plan(dangerous, tools)
+    unknown_tool = Plan(mode="tools", steps=[{"tool": "no.such_tool", "arguments": {}}])
+    assert validate_plan(unknown_tool, tools)
+    good = Plan(mode="script", code="print(6 * 7)")
+    assert validate_plan(good, tools) is None
