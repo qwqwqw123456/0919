@@ -16,13 +16,22 @@ from .planner import _DANGEROUS, _UNBOUNDED, _UNBOUNDED_RE
 _SHELL_TOOLS = frozenset({"script.run_shell", "host.sandbox_execute_bash"})
 _CODE_TOOLS = frozenset({"script.run_python", "host.sandbox_execute_code"})
 
+# Python 代码里不用 shell 重定向语法判定（print("a > b") 会被误杀），
+# 只认真正的写动作：写模式 open、文件系统改动、shutil 搬运。
+_PY_WRITE = re.compile(
+    r"open\s*\([^)]*['\"][waxr]?\+?['\"]|open\s*\([^)]*['\"][wa]|"
+    r"os\.(?:remove|unlink|rmtree|rename|replace|mkdir|makedirs|chmod)\s*\(|"
+    r"shutil\.(?:rmtree|move|copy\w*|make_archive)\s*\(|"
+    r"\.(?:write_text|write_bytes|unlink|rename|touch)\s*\("
+)
+
 # 配方重放只认“只读探测”：重定向写文件、rm/mv/cp、装包、停服务一律不算只读。
 _WRITE_CMD = re.compile(
     r"(?:^|[;&|\n]|&&|\|\|)\s*(?:rm|mv|cp|dd|mkfs\.?\w*|truncate|tee|chmod|chown|chattr|kill|pkill|"
     r"skill|systemctl|service|apt|apt-get|pip|pip3|npm|yarn|curl|wget|ssh|scp|rsync|useradd|passwd)\b",
     re.IGNORECASE,
 )
-_WRITE_REDIRECT = re.compile(r"(?<![0-9&])>(?!&|/dev/null)")
+_WRITE_REDIRECT = re.compile(r"(?<![0-9&])>(?!&|=)\s*[^\s|;&>]")
 
 # Python 里 os.walk("/")、Path("/").rglob("*")、glob("/**") 同样是全盘遍历，
 # 只是不含 "du -a /" 这种字面串，正则单独兜一层。
@@ -82,14 +91,15 @@ def check_readonly(tool: str, arguments: dict[str, Any] | None) -> str | None:
     if blocker:
         return blocker
     args = arguments or {}
-    if tool == "script.run_python" or tool in _CODE_TOOLS:
-        text = str(args.get("code") or "")
-    elif tool in _SHELL_TOOLS:
-        text = str(args.get("command") or args.get("cmd") or "")
-    else:
+    if tool in _CODE_TOOLS:
+        code = str(args.get("code") or "")
+        if _WRITE_CMD.search(code) or _PY_WRITE.search(code):
+            return "代码里有写操作（写文件/删除/搬运/装包），不算只读探测，不参与配方重放。"
         return None
-    if _WRITE_CMD.search(text) or _WRITE_REDIRECT.search(text):
-        return "含写操作（重定向/删除/安装/服务变更），不算只读探测，不参与配方重放。"
+    if tool in _SHELL_TOOLS:
+        command = str(args.get("command") or args.get("cmd") or "")
+        if _WRITE_CMD.search(command) or _WRITE_REDIRECT.search(command):
+            return "含写操作（重定向/删除/安装/服务变更），不算只读探测，不参与配方重放。"
     return None
 
 
