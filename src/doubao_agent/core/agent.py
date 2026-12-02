@@ -26,6 +26,7 @@ from .planner import Plan, Planner
 from .recipe import RecipeStore
 from .session import SessionStore
 from .telemetry import Telemetry
+from .fastpath import match as fastpath_match
 from .router import decide_route, is_sampled, stratum_of
 from .usage import UsageMeter, cached_tokens_of
 from .working import WorkingMemory
@@ -741,6 +742,13 @@ class Agent:
         """
         self._denied_tools = set()
         self._started_at = time.monotonic()
+
+        # 毫秒级快路径：确定性指令不经模型，直接执行一条固定命令。
+        if not images:
+            fast_cmd = fastpath_match(task)
+            if fast_cmd:
+                return await self._fast_run(task, fast_cmd, session_id, on_event)
+
         if self.pipeline is None:
             self._route = {"decision": "single", "reason": "未启用流水线", "risk": False}
             return self._with_route(
@@ -858,9 +866,60 @@ class Agent:
             self.audit.append(session_id, "route", **route)
         return result
 
-    def _available_tools(self) -> list[dict[str, Any]]:
-        """已被权限门拒绝的工具本次不再下发给模型，防止反复重试烧调用。"""
+    # 这四组工具定义占全部工具说明的 43%，但绝大多数任务用不上。
+    # 按任务原文提到与否决定要不要下发，能把冷启动提示词砍三分之一以上。
+    _TOOL_GROUPS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+        (("browser.", "host.browser_"), ("网页", "网站", "链接", "浏览器", "打开", "访问", "抓取页面", "登录", "点开", "url", "http")),
+        (("desktop.", "host.browser_gui"), ("桌面", "鼠标", "键盘", "窗口", "界面", "应用", "点一下", "截图")),
+        (("voice.",), ("语音", "朗读", "播报", "转写", "听写", "录音", "说话", "念一下")),
+        (("a2a.",), ("子agent", "子 agent", "委派", "其他 agent", "a2a", "多agent")),
+    )
+
+    async def _fast_run(
+        self,
+        task: str,
+        command: str,
+        session_id: str | None,
+        on_event: Callable[[dict[str, Any]], Any] | None,
+    ) -> dict[str, Any]:
+        """快路径收口：跑一条命令就结案，不进模型循环。"""
+        sid = session_id
+        if sid is None or self.sessions.get(sid) is None:
+            sid = self.sessions.create(task)
+        self._live_session_id = sid
+        self._route = {"decision": "fastpath", "reason": "确定性指令直接执行，未经模型", "risk": False}
+        self.audit.append(sid, "fastpath", command=command[:120])
+        await self._emit(on_event, {"type": "start", "session": sid, "task": task})
+        result = await self._execute("script.run_shell", {"command": command}, "fast_1", sid, step=0)
+        answer = (result.content or "").strip() or f"执行失败：{result.error}"
+        self.sessions.finish(sid, answer, "completed" if result.ok else "failed")
+        self._live_session_id = None
+        await self._emit(on_event, {"type": "finish", "session": sid, "answer": answer})
+        return self._with_route(
+            {
+                "session_id": sid,
+                "status": "completed" if result.ok else "failed",
+                "answer": answer,
+                "steps": 0,
+                "usage": self.usage.snapshot(),
+            },
+            task,
+        )
+
+    def _available_tools(self, task: str = "") -> list[dict[str, Any]]:
+        """下发给模型的工具清单：先按任务意图裁剪，再剔除本次已被权限拒绝的。"""
         tools = self.registry.openai_tools()
+        wanted = task or ""
+        kept: list[dict[str, Any]] = []
+        for item in tools:
+            name = item.get("function", {}).get("name") or ""
+            for prefixes, triggers in self._TOOL_GROUPS:
+                if name.startswith(prefixes) and not any(t in wanted for t in triggers):
+                    kept.append({})  # 占位，下面过滤掉
+                    break
+            else:
+                kept.append(item)
+        tools = [item for item in kept if item]
         if not self._denied_tools:
             return tools
         return [
@@ -919,7 +978,7 @@ class Agent:
             messages.append(user_message)
             self.sessions.append_message(session_id, 0, user_message)
 
-        tools = self._available_tools()
+        tools = self._available_tools(task)
         checkpoint = self.sessions.latest_checkpoint(session_id)
         step = int(checkpoint["step"]) if checkpoint else 0
         answer = ""
