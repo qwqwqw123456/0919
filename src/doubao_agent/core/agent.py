@@ -43,7 +43,7 @@ SYSTEM_PROMPT = """你是运行在豆包云电脑上的通用 AI Agent。
 5. **脚本优先**：多步操作用 script.run_python / script.run_shell 合并成一次执行，不拆成多次零散调用；脚本必须非交互，关键结果用 print 输出，便于一次判断成败。
 5.06 **全盘扫描必超时**：目录/磁盘排行只许在指定路径上做有界统计（`du -x --max-depth=1 <路径>` 或 `du -sh <路径>/*`），禁止 `du -a /`、`du -ah /home`、`find /` 这类无界遍历——实测 10T 挂载下 120 秒直接超时、整单判失败。只需总量时用 system.overview；要目录排行就直接一条 shell（`du -x --max-depth=1 <路径> 2>/dev/null | sort -rn | head -5`），用 host.sandbox_execute_bash 跑，禁止包一层 Python 脚本——写脚本要模型多跑两轮、时间翻倍，还存不进可复用配方。
 5.05 **shell 引号与换行**：awk / sed 里要输出换行用 `\n` 转义序列，不许在命令里塞真实换行（会报 unterminated string）；字符串里含引号就用单引号包外层、双引号在内层，别用转义硬拼。
-5.0 **一次问齐，不许一轮一问**：互不依赖的查询必须在同一条回复里一起发出（并行工具调用）；能用 system.snapshot 一次拿全的环境状态，不要再拆成 status / shell 逐个查；需要 3 条以上命令才能凑出结论时，直接写一段脚本一次算完。每多一轮模型调用就多等 8–15 秒，串行查是纯粹的浪费。
+5.0 **一次问齐，不许一轮一问**：互不依赖的查询必须在同一条回复里一起发出（并行工具调用）；能用 system.snapshot 一次拿全的环境状态，不要再拆成 status / shell 逐个查；需要 3 条以上**只读探测**时，用一条 host.sandbox_execute_bash 用 `;` 串起来跑，别拆成多轮；只有真要计算/处理数据时才写 Python 脚本（只读脚本同样会被记成可复用配方）。每多一轮模型调用就多等 8–15 秒，串行查是纯粹的浪费。
 5.2 **安全类任务走工具箱**：反编译、脱壳、查壳、抓包改包、二进制调试、内存取证、固件解包、恶意样本初筛、静态代码扫描，先 `toolbox.list` 查本地已装能力，再用 `toolbox.run` 执行；登记为不可用的会返回替代物（如 detect-it-easy→packer-detect、pe-sieve→mem-scan、x64dbg→rizin），不要自己另造轮子。nuclei/ffuf/sqlmap/nxc/nmap 这类会打流量的工具，必须先有明确授权目标。
 5.1 **检索必须有界**：不跑无界递归搜索（如 grep -r /home/user），必须限定目录、`-maxdepth`，或用 `timeout 20` 包住；一次超时等于白烧一整轮预算。
 6. 长任务随时可能中断，每一步都留痕；恢复时从已有进度继续，不重复已完成的操作。
@@ -1033,9 +1033,16 @@ class Agent:
         for step in steps:
             name = str(step.get("tool") or "")
             spec = specs.get(name)
-            if spec is None or spec.risk != Risk.READ or name in self._REPLAY_DENY:
+            if spec is None or name in self._REPLAY_DENY:
                 return False
-            if check_readonly(name, step.get("arguments") or {}):
+            blocked = check_readonly(name, step.get("arguments") or {})
+            if blocked:
+                return False
+            # 脚本/通用执行器在注册表里是 L1（可能写），但参数已被判定为纯只读探测，
+            # 这条重放心里的风险与那条只读命令本身一样，按只读对待。
+            if spec.risk != Risk.READ and name not in (
+                "script.run_python", "script.run_shell", "host.sandbox_execute_bash", "host.sandbox_execute_code"
+            ):
                 return False
         return True
 
