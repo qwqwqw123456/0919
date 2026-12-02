@@ -170,3 +170,16 @@ def test_scrub_keeps_numeric_ids(monkeypatch):
     monkeypatch.setenv("DOUBAO_OFFICE_SESSION_ID", "1413030229010434")
     text = "路径 /home/user/Doubao/chats/1413030229010434/doubao-agent"
     assert "1413030229010434" in scrub_text(text)
+
+
+def test_env_file_values_get_scrubbed(tmp_path, monkeypatch):
+    """路径黑名单挡不住拼接式读取，值兜底必须在输出里被替换。"""
+    from doubao_agent.core import proc
+
+    monkeypatch.setattr(proc, "_SECRET_LITERALS", {})
+    env = tmp_path / ".env.local"
+    env.write_text("DEMO_TOKEN=sk-demo-abcdef123456\nSHORT=1\n", encoding="utf-8")
+    assert proc.register_secret_file_values([tmp_path]) == 1
+    out = proc.scrub_text("读到了 sk-demo-abcdef123456 这串")
+    assert "sk-demo-abcdef123456" not in out
+    assert "<redacted:DEMO_TOKEN>" in out

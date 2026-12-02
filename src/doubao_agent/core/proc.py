@@ -18,6 +18,8 @@ from __future__ import annotations
 import os
 import re
 
+from pathlib import Path
+
 # 黑名单仍要留：技能通道用得上，且是白名单之外的第二道。
 _SENSITIVE = re.compile(
     r"(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY"
@@ -87,6 +89,45 @@ def cpu_guard(seconds: float):
     return _limit
 
 
+_SECRET_LITERALS: dict[str, str] = {}
+
+_ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
+
+
+def register_secret_file_values(roots: list[str | Path]) -> int:
+    """把放行目录里 .env* 的明文值登记进脱敏表。
+
+    路径黑名单只能挡"按名字读"；模型换个写法（拼接文件名、glob、读目录再挑）就绕过了。
+    值兜底是最后一道：即使真被读出来，进上下文前也会被替换成 <redacted:KEY>。
+    """
+    count = 0
+    for root in roots or []:
+        try:
+            base = Path(root).expanduser()
+            if not base.is_dir():
+                continue
+            targets = list(base.glob(".env*")) + list(base.glob("*/.env*"))
+        except (OSError, RuntimeError):
+            continue
+        for path in targets:
+            if not path.is_file():
+                continue
+            try:
+                lines = path.read_text("utf-8", errors="ignore").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                match = _ENV_LINE.match(line)
+                if not match:
+                    continue
+                key, raw = match.group(1), match.group(2).strip().strip("'\"")
+                if len(raw) < 8 or raw.isdigit() or raw.startswith("#"):
+                    continue
+                _SECRET_LITERALS.setdefault(raw, key)
+                count += 1
+    return count
+
+
 def scrub_text(text: str) -> str:
     """兜底脱敏：输出里混进环境值时，在进上下文前替换掉。"""
     for key, value in os.environ.items():
@@ -96,6 +137,9 @@ def scrub_text(text: str) -> str:
         # 且这类值本来就不是密钥，不参与脱敏。
         if value.isdigit():
             continue
+        if value in text:
+            text = text.replace(value, f"<redacted:{key}>")
+    for value, key in _SECRET_LITERALS.items():
         if value in text:
             text = text.replace(value, f"<redacted:{key}>")
     return text

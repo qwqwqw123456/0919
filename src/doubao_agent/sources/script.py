@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..core.proc import child_env, cpu_guard, kill_group, scrub_text, secret_path_violation
+from ..core.proc import register_secret_file_values, child_env, cpu_guard, kill_group, scrub_text, secret_path_violation
 from ..types import Risk, SourceKind, ToolCall, ToolResult, ToolSpec
 
 
@@ -51,6 +51,7 @@ class ScriptSource:
     ) -> None:
         self.workspace = Path(workspace)
         self.extra_roots = list(extra_roots or [])
+        register_secret_file_values([self.workspace, *self.extra_roots])
         self.risk = risk
         self.name = name
         self.default_timeout = default_timeout
