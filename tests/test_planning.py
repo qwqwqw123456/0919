@@ -148,7 +148,7 @@ def test_agent_refuses_writable_recipe(tmp_path):
         recipes = RecipeStore(db)
         recipes.save(
             "看一下磁盘占用，找出最大的目录",
-            [{"tool": "script.run_shell", "arguments": {"command": "du -sh /home"}}],
+            [{"tool": "host.sandbox_execute_bash", "arguments": {"command": "du -sh /home"}}],
         )
         agent = Agent(
             registry=registry,

@@ -998,14 +998,21 @@ class Agent:
             if item.get("function", {}).get("name") not in self._denied_tools
         ]
 
+    # 注册表把它们标成 L0（只读探测），但它们本质是通用命令执行器：
+    # 一条历史配方就能把任意 shell / 桌面指令原样重放，等于闸没关。
+    _REPLAY_DENY = frozenset(
+        {"host.sandbox_execute_bash", "host.browser_gui_execute_action", "browser.gui_execute_action"}
+    )
+
     def _recipe_replayable(self, steps: list[dict[str, Any]]) -> bool:
-        """只有只读（L0）工具的配方才允许自动重放：写操作凭“上次成功过”担保不安全。"""
+        """只有只读（L0）且非通用执行器的配方才允许自动重放。"""
         specs = {spec.name: spec for spec in self.registry.list_tools()}
         if not steps:
             return False
         for step in steps:
-            spec = specs.get(str(step.get("tool") or ""))
-            if spec is None or spec.risk != Risk.READ:
+            name = str(step.get("tool") or "")
+            spec = specs.get(name)
+            if spec is None or spec.risk != Risk.READ or name in self._REPLAY_DENY:
                 return False
         return True
 
