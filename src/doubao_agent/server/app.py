@@ -37,8 +37,8 @@ def _resolve_perf(runtime: Runtime) -> Any:
     if agent is not None:
         try:
             agent.perf = perf
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - 挂不上就退回默认策略，但必须可见
+            print(f"[warn] 性能策略未能挂载：{type(exc).__name__}: {exc}", file=sys.stderr)
     return perf
 
 

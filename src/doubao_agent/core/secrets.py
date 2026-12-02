@@ -23,6 +23,13 @@ ENC_FILE = "agent-secrets.enc"
 KEYRING_SERVICE = "doubao-agent"
 
 
+def _log(msg: str) -> None:
+    """密钥层只往 stderr 留痕：不写日志文件，避免把明文片段落到磁盘。"""
+    import sys
+
+    print(f"[secrets] {msg}", file=sys.stderr)
+
+
 def _vault_file() -> Path | None:
     raw = os.environ.get("AGENT_VAULT_FILE")
     return Path(raw).expanduser() if raw else None
@@ -96,7 +103,9 @@ def _from_encrypted_vault(name: str) -> str | None:
         salt, nonce, cipher = blob[:16], blob[16:28], blob[28:]
         key = _derive_key(passphrase, salt)
         data = json.loads(AESGCM(key).decrypt(nonce, cipher, None).decode("utf-8"))
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - 解不开就按无此密钥处理，但要留下原因
+        # 静默 return None 会让"密钥读不到"和"密钥不存在"变成同一种现象，排查时毫无线索。
+        _log(f"密钥 {name} 解开失败：{type(exc).__name__}: {exc}")
         return None
     bucket = data.get("keys", data) if isinstance(data, dict) else {}
     entry = bucket.get(name) if isinstance(bucket, dict) else None
