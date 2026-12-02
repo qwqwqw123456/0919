@@ -101,8 +101,13 @@ def parse_plan(text: str) -> Plan | None:
 
 # 一次规划就到位：执行前先验计划，不许拿"跑一遍再说"当校验手段。
 _DANGEROUS = (
-    "rm -rf /", "mkfs", "dd if=", "> /dev/sd", "shutdown", "reboot",
+    "rm -rf /*", "mkfs", "dd if=", "> /dev/sd", "shutdown", "reboot",
     ":(){:|:&};:",
+)
+# 根目录删除必须精确：`rm -rf /tmp/x` 是删子目录，`rm -rf /` 才是清盘。
+# 子串匹配会把前者误判成后者，导致合法的删除请求一律被拒。
+_DANGEROUS_RE = re.compile(
+    r"\brm\s+(-[-\w]+\s+)*/['\"]?($|[\s;&|)\"'`]|--)"
 )
 # 硬拦只针对“根目录全盘”：有界（find /home -name x、du -x /home）交给提示词约束，
 # 一律拦会把常规查文件也堵死，反而逼模型绕路写脚本。
@@ -129,6 +134,8 @@ def validate_plan(plan: Plan | None, tools: list[ToolSpec]) -> str | None:
             except SyntaxError as exc:
                 return f"脚本语法错误（第 {exc.lineno} 行）：{exc.msg}；请输出能直接运行的完整脚本。"
         lowered = code.lower()
+        if _DANGEROUS_RE.search(code):
+            return "脚本包含危险操作 `rm -rf /`（清空根目录），禁止执行；请改成只读或可逆步骤。"
         for token in _DANGEROUS:
             if token in lowered:
                 return f"脚本包含危险操作 `{token}`，禁止执行；请改成只读或可逆步骤。"

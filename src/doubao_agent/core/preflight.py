@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .planner import _DANGEROUS, _UNBOUNDED, _UNBOUNDED_RE
+from .planner import _DANGEROUS, _DANGEROUS_RE, _UNBOUNDED, _UNBOUNDED_RE
 
 _SHELL_TOOLS = frozenset({"script.run_shell", "host.sandbox_execute_bash"})
 # L0 语义的工具：它对外承诺“只读探测”，就必须真的只跑只读命令。
@@ -92,6 +92,8 @@ def _check_text(text: str, *, python: bool) -> str | None:
         return "内容为空，没有任何可执行部分。" if python else "命令为空。"
 
     lowered = text.lower()
+    if _DANGEROUS_RE.search(text):
+        return "包含危险操作 `rm -rf /`（清空根目录），禁止执行；改成只读或可逆步骤。"
     for token in _DANGEROUS:
         if token in lowered:
             return f"包含危险操作 `{token}`，禁止执行；改成只读或可逆步骤。"
