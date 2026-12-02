@@ -35,7 +35,7 @@ guard:
   abort_seconds: 1800
   warn_tokens: 500000
 planning:
-  enabled: false
+  enabled: true    # 仅对多步任务触发（>60 字或 ≥2 个动作词），简单问答不规划
 skills_dir: /home/user/agent-state/skills
 context_limit: 40  # 40 条才压缩：保住早期口径，压太早会丢前情（24 条实测容易忘事）
 scheduler_enabled: true

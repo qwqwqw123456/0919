@@ -41,6 +41,7 @@ SYSTEM_PROMPT = """你是运行在豆包云电脑上的通用 AI Agent。
 3. 工具名来自统一注册表（MCP、HTTP API、浏览器、桌面自动化），调用方式一致；不得臆造工具名或参数。
 4. 只读操作可直接执行；不可逆操作（删除、支付、对外发布、发送消息、权限迁移）由权限门拦截，如实向用户说明，不绕过。
 5. **脚本优先**：多步操作用 script.run_python / script.run_shell 合并成一次执行，不拆成多次零散调用；脚本必须非交互，关键结果用 print 输出，便于一次判断成败。
+5.06 **全盘扫描必超时**：目录/磁盘排行只许在指定路径上做有界统计（`du -x --max-depth=1 <路径>` 或 `du -sh <路径>/*`），禁止 `du -a /`、`du -ah /home`、`find /` 这类无界遍历——实测 10T 挂载下 120 秒直接超时、整单判失败。只需总量时用 system.overview，不要自己写脚本扫盘。
 5.05 **shell 引号与换行**：awk / sed 里要输出换行用 `\n` 转义序列，不许在命令里塞真实换行（会报 unterminated string）；字符串里含引号就用单引号包外层、双引号在内层，别用转义硬拼。
 5.0 **一次问齐，不许一轮一问**：互不依赖的查询必须在同一条回复里一起发出（并行工具调用）；能用 system.snapshot 一次拿全的环境状态，不要再拆成 status / shell 逐个查；需要 3 条以上命令才能凑出结论时，直接写一段脚本一次算完。每多一轮模型调用就多等 8–15 秒，串行查是纯粹的浪费。
 5.2 **安全类任务走工具箱**：反编译、脱壳、查壳、抓包改包、二进制调试、内存取证、固件解包、恶意样本初筛、静态代码扫描，先 `toolbox.list` 查本地已装能力，再用 `toolbox.run` 执行；登记为不可用的会返回替代物（如 detect-it-easy→packer-detect、pe-sieve→mem-scan、x64dbg→rizin），不要自己另造轮子。nuclei/ffuf/sqlmap/nxc/nmap 这类会打流量的工具，必须先有明确授权目标。
@@ -85,6 +86,25 @@ def repeat_state(
     if prev is not None and prev[0] == sig:
         return (sig, prev[1] + 1), prev[1] + 1
     return (sig, 1), 1
+
+
+_PLAN_WORDS = (
+    "然后", "接着", "再", "顺便", "并且", "同时", "分别", "逐个", "第一步",
+    "排查", "修复", "重构", "实现", "搭建", "迁移", "对比", "整理成", "生成",
+    "报告", "文档", "脚本", "方案", "清单", "交付", "测试", "部署",
+)
+
+
+def _needs_plan(task: str) -> bool:
+    """入口规划只给"真多步"的任务：简单问答多跑一次规划纯属多付一次往返。
+
+    判据两条，命中任一即规划：任务够长（>60 字，通常意味着多个约束），
+    或出现多动作/交付物词。这是启发式，不追求完美——判错也只是省/多一次调用。
+    """
+    text = (task or "").strip()
+    if len(text) >= 60:
+        return True
+    return sum(1 for word in _PLAN_WORDS if word in text) >= 2
 
 
 def _new_nonce() -> str:
@@ -957,7 +977,7 @@ class Agent:
         history = self.sessions.messages(session_id) if existing else []
         # 只有真正有进度的会话才算恢复；预创建的空会话仍然走入口规划。
         # 带图片时跳过入口规划：规划只看文本，图片要留给多模态主循环。
-        if self.planner is not None and not history and not images:
+        if self.planner is not None and not history and not images and _needs_plan(task):
             plan = await self.planner.plan(
                 task, self.registry.list_tools(), self._memory_context_text(task)
             )

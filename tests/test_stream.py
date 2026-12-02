@@ -166,3 +166,13 @@ def test_marker_only_answer_is_rejected():
     assert _marker_only(" <<UNTRUSTED:abc123>> \n<<END:abc123>> ")
     assert not _marker_only("<<UNTRUSTED:abc>>\n结论：工作树干净\n<<END:abc>>")
     assert not _marker_only("工作树干净")
+
+
+def test_plan_only_for_multi_step_tasks():
+    """简单问答不该多付一次规划往返；多动作任务才规划。"""
+    from doubao_agent.core.agent import _needs_plan
+
+    assert not _needs_plan("现在几点")
+    assert not _needs_plan("磁盘用了多少")
+    assert _needs_plan("先看磁盘占用，然后把大的清理掉，再写个报告给我")
+    assert _needs_plan("帮我排查一下这个服务为什么起不来，顺便把日志整理成清单交付")

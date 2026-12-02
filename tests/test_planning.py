@@ -61,7 +61,8 @@ async def test_entry_planning_executes_script_with_single_model_call(tmp_path) -
         planner=Planner(provider),
     )
 
-    result = await agent.run("算一下 6 乘 7")
+    result = await agent.run("先算一下 6 乘 7，然后把结果整理成一句话给我")
+    # 入口规划只对多步任务触发，短问答走主循环（见 test_stream 的 _needs_plan 用例）
 
     assert result["status"] == "completed"
     assert "42" in result["answer"]
