@@ -1824,6 +1824,11 @@ class Agent:
         if verdict == "fail":
             self.audit.append(session_id, "recipe_rejected", reason=_oracle_reason(task, verdict))
             return None
+        # 账本去重：同款任务已经在册，就不再堆一条重复记录（否则越学越臃肿）。
+        duplicate = self.recipes.find(task, allowed=self._recipe_replayable)
+        if duplicate is not None:
+            self.audit.append(session_id, "recipe_dedup", recipe_id=duplicate["id"])
+            return None
         recipe_id = self.recipes.save(task, steps, session_id, verified=verified_flag(verdict))
         self.audit.append(session_id, "recipe_saved", recipe=recipe_id, steps=len(steps))
         return recipe_id
