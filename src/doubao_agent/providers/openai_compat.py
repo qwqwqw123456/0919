@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import time
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -205,6 +206,108 @@ class OpenAICompatProvider:
             "content": message.get("content"),
             "tool_calls": tool_calls,
             "usage": body.get("usage"),
+        }
+
+
+    async def complete_stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        on_delta: Callable[[str], Any] | None = None,
+    ) -> dict[str, Any]:
+        """流式版本：边收边把增量文本交给 on_delta，返回结构与 complete() 一致。
+
+        tool_calls 在流式里是按 index 分片下发的（id/name 先到、arguments 一片片拼），
+        这里按 index 归并，保证上层看到的结构和非流式完全一样。
+        """
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "stream": True,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+
+        net, _ = self._spec()
+        timeout = self.policy.httpx_timeout("model") if self.policy is not None else None
+        started = time.perf_counter()
+        live = self._client
+        temp = None
+        if self._client_kw is not None:
+            temp = httpx.AsyncClient(**self._client_kw)
+            live = temp
+        content_parts: list[str] = []
+        calls: dict[int, dict[str, Any]] = {}
+        usage: dict[str, Any] | None = None
+        try:
+            async with _model_lock():
+                kwargs: dict[str, Any] = {"json": payload}
+                if timeout is not None:
+                    kwargs["timeout"] = timeout
+                async with live.stream("POST", "/chat/completions", **kwargs) as response:
+                    if response.status_code >= 400:
+                        body = (await response.aread()).decode("utf-8", "replace")
+                        err = httpx.HTTPStatusError(
+                            f"HTTP {response.status_code}: {body[:400]}",
+                            request=response.request,
+                            response=response,
+                        )
+                        if self.policy is not None:
+                            self.policy.record("model", time.perf_counter() - started, ok=False)
+                        raise err
+                    async for line in response.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data)
+                        except json.JSONDecodeError:
+                            continue
+                        if chunk.get("usage"):
+                            usage = chunk["usage"]
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+                        text = delta.get("content")
+                        if text:
+                            content_parts.append(text)
+                            if on_delta is not None:
+                                result = on_delta(text)
+                                if inspect.isawaitable(result):
+                                    await result
+                        for part in delta.get("tool_calls") or []:
+                            idx = int(part.get("index") or 0)
+                            slot = calls.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                            if part.get("id"):
+                                slot["id"] = part["id"]
+                            fn = part.get("function") or {}
+                            if fn.get("name"):
+                                slot["name"] = fn["name"]
+                            if fn.get("arguments"):
+                                slot["arguments"] += fn["arguments"]
+            if self.policy is not None:
+                self.policy.record("model", time.perf_counter() - started, ok=True)
+        finally:
+            if temp is not None:
+                await temp.aclose()
+
+        tool_calls: list[dict[str, Any]] = []
+        for idx in sorted(calls):
+            slot = calls[idx]
+            try:
+                arguments = json.loads(slot["arguments"] or "{}")
+            except json.JSONDecodeError:
+                arguments = {"_raw": slot["arguments"]}
+            tool_calls.append({"id": slot["id"], "name": slot["name"], "arguments": arguments})
+        return {
+            "content": "".join(content_parts) or None,
+            "tool_calls": tool_calls,
+            "usage": usage,
         }
 
     async def aclose(self) -> None:

@@ -1257,6 +1257,8 @@ $('refresh').addEventListener('click', () => { loadHealth(); go(view); });
       $('live').classList.add('on');
       try {
         const data = JSON.parse(evt.data);
+        if (data.type === 'delta' && data.session === current) { pushDelta(data.text); }
+        if (data.type === 'finish' && data.session === current) { clearDelta(); }
         if (data.session && data.session === current && view === 'task' && !timer) {
           timer = setTimeout(() => { timer = null; renderDetail(); }, 500);
         }
@@ -1279,6 +1281,29 @@ setInterval(() => {
 }, 4000);
 </script>
 <div class="approve-box" id="approveBox"></div>
+
+<script>
+// 流式面板：字一到就往里塞，不等整段生成完
+function pushDelta(text) {
+  if (!text) return;
+  let box = document.getElementById('streamBox');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'streamBox';
+    box.style.cssText = 'position:fixed;right:18px;bottom:18px;max-width:46vw;max-height:38vh;overflow:auto;'
+      + 'background:#0b0f17;border:1px solid #22304a;border-radius:12px;padding:12px 14px;'
+      + 'font:13px/1.7 ui-monospace,monospace;color:#d8e2f4;white-space:pre-wrap;z-index:60;'
+      + 'box-shadow:0 12px 40px rgba(0,0,0,.55)';
+    document.body.appendChild(box);
+  }
+  box.textContent += text;
+  box.scrollTop = box.scrollHeight;
+}
+function clearDelta() {
+  const box = document.getElementById('streamBox');
+  if (box) setTimeout(() => box.remove(), 1200);
+}
+</script>
 <script>
 (function approvals() {
   const box = document.getElementById('approveBox');

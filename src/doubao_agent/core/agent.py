@@ -459,6 +459,7 @@ class Agent:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         session_id: str = "",
+        on_delta: Callable[[str], Any] | None = None,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         ok = True
@@ -475,7 +476,10 @@ class Agent:
             attempts = (model_spec.retries if model_spec is not None else self.provider_retries) + 1
             for attempt in range(attempts):
                 try:
-                    reply = await self.provider.complete(trimmed, tools)
+                    if on_delta is not None and hasattr(self.provider, "complete_stream"):
+                        reply = await self.provider.complete_stream(trimmed, tools, on_delta)
+                    else:
+                        reply = await self.provider.complete(trimmed, tools)
                     self._record_usage(reply.get("usage"))
                     usage_attrs = self._last_usage_attrs
                     self.last_degraded = None
@@ -962,6 +966,21 @@ class Agent:
 
         self._nonce = _new_nonce()
         self._repeat: tuple[str, int] | None = None   # 每次运行重置原地打转计数
+
+        # 流式增量：攒够 50ms 才推一次，避免把 SSE 队列打爆（队列只有 100 格）
+        _pending: list[str] = []
+        _last_push = [0.0]
+
+        async def _delta_emitter(text: str) -> None:
+            _pending.append(text)
+            now = time.monotonic()
+            if now - _last_push[0] < 0.05:
+                return
+            _last_push[0] = now
+            chunk = "".join(_pending)
+            _pending.clear()
+            if chunk:
+                await self._emit(on_event, {"type": "delta", "session": session_id, "text": chunk})
         dynamic = self._system_prompt_for(task)
 
         # 第一条永远是逐字节相同的静态 SYSTEM_PROMPT；可变段单独成条紧随其后
@@ -1038,7 +1057,7 @@ class Agent:
                     "steps": step - 1,
                     "usage": self.usage.snapshot(),
                 }
-            reply = await self._complete(messages, tools, session_id)
+            reply = await self._complete(messages, tools, session_id, on_delta=_delta_emitter)
             content = reply.get("content")
             tool_calls = reply.get("tool_calls") or []
 
@@ -1059,6 +1078,12 @@ class Agent:
                 ]
             messages.append(assistant)
             self.sessions.append_message(session_id, step, assistant)
+
+            if _pending:
+                chunk = "".join(_pending)
+                _pending.clear()
+                if chunk:
+                    await self._emit(on_event, {"type": "delta", "session": session_id, "text": chunk})
 
             if not tool_calls:
                 answer = content or ""
