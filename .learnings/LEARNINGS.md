@@ -19,3 +19,18 @@
 - 症状：工具输出里的 `/home/user/Doubao/chats/1413030229010434/` 被打成 `<redacted:SESSION_ID>`，路径无法直接复制。
 - 根因：`scrub_text` 只按「变量名含敏感词 + 值长度 ≥12」脱敏，13 位账号 ID 被误当密钥。
 - 修法：纯数字值不参与脱敏；明文密钥仍按原规则替换。
+
+## Pattern-Key: patch-hit-protocol-not-impl
+- 症状：给 `HttpHostBridge` 加 `probe()`，grep 显示方法已存在，但运行时 `AttributeError: no attribute 'probe'`。
+- 根因：同一文件里 Protocol 声明 `async def list_capabilities(...): ...` 在前，脚本替换命中的是声明而不是实现类。
+- 修法：改公共类的方法，替换锚点要带上实现特有的语句（`self._client.post(` 这类）；改完必须实例化实跑一次，不能只看 grep 命中。
+
+## Pattern-Key: danger-substring-false-positive
+- 症状：`rm -rf /tmp/zzz` 被判成 `rm -rf /`（清空根目录），合法的删子目录请求全被拒。
+- 根因：危险词表用子串匹配，`rm -rf /` 是 `rm -rf /tmp/...` 的前缀。
+- 修法：危险判定改成边界正则（`/` 后必须是结束/分隔符/引号），只读判定才用「首词白名单」。两者职责分开：白名单管"这个工具能不能做"，危险正则管"这一步是不是清盘"。
+
+## Pattern-Key: model-keepalive-hang
+- 症状：会话长时间 `running`、`step=0`、无 `tool_call`，`spans` 里只有一条已经成功的 model 记录。
+- 根因：流式端点只发 keepalive 不发内容时，`first_token_timeout` 看的是"下一行"，keepalive 也算一行，看门狗永远不会触发；请求本身也没有整体上限。
+- 修法：单次模型调用加 `model_step_timeout`（默认 90s）硬上限，`asyncio.wait_for` 包住主备两条腿；启动时 `reap_stale_running()` 收尾上个进程遗留的 running 会话，别让僵尸占并发。
