@@ -14,6 +14,15 @@ from typing import Any
 from .planner import _DANGEROUS, _UNBOUNDED, _UNBOUNDED_RE
 
 _SHELL_TOOLS = frozenset({"script.run_shell", "host.sandbox_execute_bash"})
+_CODE_TOOLS = frozenset({"script.run_python", "host.sandbox_execute_code"})
+
+# 配方重放只认“只读探测”：重定向写文件、rm/mv/cp、装包、停服务一律不算只读。
+_WRITE_CMD = re.compile(
+    r"(?:^|[;&|\n]|&&|\|\|)\s*(?:rm|mv|cp|dd|mkfs\.?\w*|truncate|tee|chmod|chown|chattr|kill|pkill|"
+    r"skill|systemctl|service|apt|apt-get|pip|pip3|npm|yarn|curl|wget|ssh|scp|rsync|useradd|passwd)\b",
+    re.IGNORECASE,
+)
+_WRITE_REDIRECT = re.compile(r"(?<![0-9&])>(?!&|/dev/null)")
 
 # Python 里 os.walk("/")、Path("/").rglob("*")、glob("/**") 同样是全盘遍历，
 # 只是不含 "du -a /" 这种字面串，正则单独兜一层。
@@ -67,10 +76,27 @@ def _check_text(text: str, *, python: bool) -> str | None:
     return None
 
 
+def check_readonly(tool: str, arguments: dict[str, Any] | None) -> str | None:
+    """配方重放判定：在通用检查之上，再要求命令/代码里没有写动作。"""
+    blocker = check(tool, arguments)
+    if blocker:
+        return blocker
+    args = arguments or {}
+    if tool == "script.run_python" or tool in _CODE_TOOLS:
+        text = str(args.get("code") or "")
+    elif tool in _SHELL_TOOLS:
+        text = str(args.get("command") or args.get("cmd") or "")
+    else:
+        return None
+    if _WRITE_CMD.search(text) or _WRITE_REDIRECT.search(text):
+        return "含写操作（重定向/删除/安装/服务变更），不算只读探测，不参与配方重放。"
+    return None
+
+
 def check(tool: str, arguments: dict[str, Any] | None) -> str | None:
     """返回拦截原因；None 表示放行。只覆盖会直接执行命令/脚本的工具。"""
     args = arguments or {}
-    if tool == "script.run_python":
+    if tool in _CODE_TOOLS:
         return _check_text(str(args.get("code") or ""), python=True)
     if tool in _SHELL_TOOLS:
         command = str(args.get("command") or args.get("cmd") or "")

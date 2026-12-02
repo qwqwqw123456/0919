@@ -104,13 +104,14 @@ _DANGEROUS = (
     "rm -rf /", "mkfs", "dd if=", "> /dev/sd", "shutdown", "reboot",
     ":(){:|:&};:",
 )
+# 硬拦只针对“根目录全盘”：有界（find /home -name x、du -x /home）交给提示词约束，
+# 一律拦会把常规查文件也堵死，反而逼模型绕路写脚本。
 _UNBOUNDED = (
-    "du -a /", "du -ah /home", "du -a /home", "du -sh /home/user", "find / ",
-    "find /home ", "os.walk('/')", 'os.walk("/")',
+    "du -a /", "du -ah /", "find / ", "os.walk('/')", 'os.walk("/")',
 )
 # argv 列表写法（subprocess.run(["du","-a","/"])）绕得过上面的子串匹配，这里按形状再兜一层
 _UNBOUNDED_RE = re.compile(
-    r"(du\W{0,8}-a|find\W{0,8}[\"']?/['\"\s]|os\.walk\(\s*['\"]/['\"])"
+    r"(du\W{0,8}-[ah]+\W{0,6}/['\"\s]|find\W{0,6}/['\"]?(?=$|\s)|os\.walk\(\s*['\"]/['\"])"
 )
 
 

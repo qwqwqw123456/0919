@@ -1016,14 +1016,17 @@ class Agent:
             if item.get("function", {}).get("name") not in self._denied_tools
         ]
 
-    # 注册表把它们标成 L0（只读探测），但它们本质是通用命令执行器：
-    # 一条历史配方就能把任意 shell / 桌面指令原样重放，等于闸没关。
-    _REPLAY_DENY = frozenset(
-        {"host.sandbox_execute_bash", "host.browser_gui_execute_action", "browser.gui_execute_action"}
-    )
+    # 桌面点击类即便标 L0 也不能重放：点错一次就是不可逆的现场变化。
+    _REPLAY_DENY = frozenset({"host.browser_gui_execute_action", "browser.gui_execute_action"})
 
     def _recipe_replayable(self, steps: list[dict[str, Any]]) -> bool:
-        """只有只读（L0）且非通用执行器的配方才允许自动重放。"""
+        """只读、且命令本身是只读探测，才允许自动重放。
+
+        通用执行器（sandbox_execute_bash / execute_code）不能整类禁掉——模型绝大部分
+        只读探测都走它；改成按参数判定：无重定向写、无删除/安装/服务变更才放行。
+        """
+        from .preflight import check_readonly
+
         specs = {spec.name: spec for spec in self.registry.list_tools()}
         if not steps:
             return False
@@ -1031,6 +1034,8 @@ class Agent:
             name = str(step.get("tool") or "")
             spec = specs.get(name)
             if spec is None or spec.risk != Risk.READ or name in self._REPLAY_DENY:
+                return False
+            if check_readonly(name, step.get("arguments") or {}):
                 return False
         return True
 
