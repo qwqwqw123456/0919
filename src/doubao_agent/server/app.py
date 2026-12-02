@@ -370,7 +370,17 @@ def create_app(config: Config) -> FastAPI:
         try:
             # 僵尸会话：只有 start、没有任何终态。这类「看起来还在跑」的空转
             # 以前不会出现在任何告警里，健康检查直接报数。
+            # 审计日志不会写终态，只看日志会把已取消/已完成的历史会话也算进来，
+            # 所以以会话库状态为准：库里不是 running 的不算僵尸。
             dangling = runtime.agent.audit.dangling(min_age_sec=600)
+            store = getattr(runtime.agent, "sessions", None)
+            if store is not None:
+                # 会话库是活着的唯一凭据：库里没有记录＝早于库重建的历史日志，不可能在跑；
+                # 库里有记录但不是 running＝已结束。只有库里仍标 running 的才是真僵尸。
+                dangling = [
+                    item for item in dangling
+                    if (store.get(item["session"]) or {}).get("status") == "running"
+                ]
         except Exception:  # noqa: BLE001 - 健康检查不能因为审计读失败而挂
             dangling = []
         return {
