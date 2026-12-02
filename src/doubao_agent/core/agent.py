@@ -1254,7 +1254,12 @@ class Agent:
         elif plan.mode == "script":
             is_python = plan.language == "python"
             tool = "script.run_python" if is_python else "script.run_shell"
-            arguments = {"code": plan.code} if is_python else {"command": plan.code}
+            # 规划脚本给 60 秒硬上限：无界扫描会白烧两分钟，超时后带证据回落主循环
+            arguments = (
+                {"code": plan.code, "timeout": 60}
+                if is_python
+                else {"command": plan.code, "timeout": 60}
+            )
             self.sessions.append_message(
                 session_id, 0, {"role": "assistant", "content": f"[计划] 调用 {tool}"}
             )
