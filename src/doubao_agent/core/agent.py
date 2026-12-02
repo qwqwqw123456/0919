@@ -1081,6 +1081,20 @@ class Agent:
             self.audit.append(sid or "", "recipe_timeout", recipe_id=recipe["id"])
             return None
         if result.get("status") == "completed":
+            from .oracle import reason as _oracle_reason, verify as _oracle_verify
+
+            verdict = _oracle_verify(task, str(result.get("answer") or ""), strict=False)
+            self.audit.append(
+                result.get("session_id") or "", "oracle", verdict=verdict,
+                reason=_oracle_reason(task, verdict), replay=True,
+            )
+            if verdict == "fail":
+                self.recipes.retire(recipe["id"])
+                self.audit.append(
+                    result.get("session_id") or "", "recipe_rejected",
+                    recipe_id=recipe["id"], reason=_oracle_reason(task, verdict),
+                )
+                return None
             self.recipes.mark_used(recipe["id"])
             self.audit.append(
                 result.get("session_id") or "", "recipe_reuse", recipe_id=recipe["id"], steps=len(steps)
@@ -1292,7 +1306,7 @@ class Agent:
                 self.audit.append(
                     session_id, "finish", step=step, answer=answer, usage=self.usage.snapshot()
                 )
-                recipe_id = self._record_recipe(task, session_id, recipe_steps, on_event)
+                recipe_id = self._record_recipe(task, session_id, recipe_steps, on_event, answer)
                 self._consolidate(task, answer, "completed", step, session_id, recipe_id)
                 await self._emit(on_event, {"type": "finish", "session": session_id, "answer": answer})
                 return {
@@ -1495,7 +1509,7 @@ class Agent:
         step_count = max(1, len(steps))
         self.sessions.finish(session_id, answer, status)
         self.audit.append(session_id, "finish", step=step_count, answer=answer, planned=True, usage=self.usage.snapshot())
-        recipe_id = self._record_recipe(task, session_id, steps, on_event) if ok and steps else None
+        recipe_id = self._record_recipe(task, session_id, steps, on_event, answer) if ok and steps else None
         self._consolidate(task, answer, status, step_count, session_id, recipe_id)
         await self._emit(on_event, {"type": "finish", "session": session_id, "answer": answer})
         return {
@@ -1793,13 +1807,24 @@ class Agent:
         session_id: str,
         steps: list[dict[str, Any]],
         on_event: Callable[[dict[str, Any]], Any] | None,
+        answer: str = "",
     ) -> int | None:
         if not self.record_recipes or self.recipes is None or not steps:
             return None
         if not self._recipe_replayable(steps):
             self.audit.append(session_id, "recipe_skipped_writable", steps=len(steps))
             return None
-        recipe_id = self.recipes.save(task, steps, session_id)
+        # 学之前先验收：结果过不了判据的，不进经验库——把错答案存成经验比不存更糟。
+        from .oracle import reason as _oracle_reason, verify as _oracle_verify, verified_flag
+
+        verdict = _oracle_verify(task, answer)
+        self.audit.append(
+            session_id, "oracle", verdict=verdict, reason=_oracle_reason(task, verdict)
+        )
+        if verdict == "fail":
+            self.audit.append(session_id, "recipe_rejected", reason=_oracle_reason(task, verdict))
+            return None
+        recipe_id = self.recipes.save(task, steps, session_id, verified=verified_flag(verdict))
         self.audit.append(session_id, "recipe_saved", recipe=recipe_id, steps=len(steps))
         return recipe_id
 

@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS recipes (
     session_id TEXT,
     uses INTEGER NOT NULL DEFAULT 0,
     fails INTEGER NOT NULL DEFAULT 0,
+    verified INTEGER DEFAULT 1,
     created_at REAL NOT NULL
 );
 """
@@ -36,6 +37,12 @@ class RecipeStore:
         # 旧库没有 fails 列：加一次，之后 normalize；加不上说明已有列
         try:
             self._conn.execute("ALTER TABLE recipes ADD COLUMN fails INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
+        # verified：1 通过 oracle、0 判定失败（立即不参与重放）、-1 判不了
+        # 历史行默认 1：没被判定过不等于被判失败，不能一刀切废掉。
+        try:
+            self._conn.execute("ALTER TABLE recipes ADD COLUMN verified INTEGER DEFAULT 1")
         except sqlite3.OperationalError:
             pass
         self._conn.commit()
@@ -78,7 +85,8 @@ class RecipeStore:
             return None
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM recipes WHERE fails = 0 ORDER BY uses DESC, id DESC LIMIT 300"
+                "SELECT * FROM recipes WHERE fails = 0 AND verified >= 0 "
+                "ORDER BY uses DESC, id DESC LIMIT 300"
             ).fetchall()
         best: dict[str, Any] | None = None
         best_score = 0.0
@@ -106,11 +114,18 @@ class RecipeStore:
             )
             self._conn.commit()
 
-    def save(self, task: str, steps: list[dict[str, Any]], session_id: str | None = None) -> int:
+    def save(
+        self,
+        task: str,
+        steps: list[dict[str, Any]],
+        session_id: str | None = None,
+        verified: int = 1,
+    ) -> int:
         with self._lock:
             cursor = self._conn.execute(
-                "INSERT INTO recipes(task, steps, session_id, created_at) VALUES (?, ?, ?, ?)",
-                (task, json.dumps(steps, ensure_ascii=False), session_id, time.time()),
+                "INSERT INTO recipes(task, steps, session_id, created_at, verified) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (task, json.dumps(steps, ensure_ascii=False), session_id, time.time(), verified),
             )
             self._conn.commit()
             return int(cursor.lastrowid or 0)
