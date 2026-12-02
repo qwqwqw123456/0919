@@ -730,7 +730,39 @@ class Agent:
                     pass
             if self.working is not None:
                 self.working.end_session(status, summary)
+            if status in ("failed", "incomplete"):
+                self._auto_lesson(task, status, summary)
             self._close_dangling_session()
+
+    def _auto_lesson(self, task: str, status: str, summary: str) -> None:
+        """失败自动入账：只记"能落到动作"的一句话，同类原因不重复记。
+
+        手写教训会漏，实测两次会话失败后 lessons 表还是空的；这里保证每个新失败
+        原因至少留一条，下次开局就进提示词。
+        """
+        try:
+            from .longterm import LongTermMemory
+
+            if self._longterm is None:
+                self._longterm = LongTermMemory(self.memory.db_path)
+            recent = [str(r.get("lesson") or "") for r in self._longterm.lessons(limit=20)]
+            reason = (summary or "").strip().split("\n")[0][:180]
+            if not reason:
+                return
+            # 去重键：只留字母数字与中文，避免"同一原因换个时间戳又记一遍"
+            key = "".join(ch for ch in reason if ch.isalnum() or "\u4e00" <= ch <= "\u9fff")[:40]
+            for item in recent:
+                if key and key in "".join(ch for ch in item if ch.isalnum() or "\u4e00" <= ch <= "\u9fff"):
+                    return
+            self._longterm.add_lesson(
+                event=(task or "")[:120],
+                judgment=f"本轮以 {status} 收尾",
+                outcome=reason,
+                lesson=f"同类任务在这个点上栽过：{reason}。下次先避开这条路，或换有界方案。",
+            )
+            self.audit.append("", "auto_lesson", status=status, reason=reason[:80])
+        except Exception:  # noqa: BLE001 - 教训是旁路，写不进去也不能拖垮收尾
+            return
 
     def _close_dangling_session(self) -> None:
         """异常路径没走到 finish 时补一刀：只在会话仍是 running 时才改，幂等。"""
@@ -966,6 +998,32 @@ class Agent:
             if item.get("function", {}).get("name") not in self._denied_tools
         ]
 
+    async def _try_recipe(self, task: str, on_event: Any = None) -> dict[str, Any] | None:
+        """同款任务命中配方就重放；命中不了返回 None，不产生模型调用。"""
+        try:
+            recipe = self.recipes.find(task)
+        except Exception:  # noqa: BLE001 - 配方查询是加速旁路，坏了不影响主流程
+            return None
+        if not recipe or not recipe.get("steps"):
+            return None
+        steps = []
+        for step in recipe["steps"]:
+            tool = str(step.get("tool") or "")
+            if tool not in {spec.name for spec in self.registry.list_tools()}:
+                return None
+            steps.append({"tool": tool, "arguments": step.get("arguments") or {}})
+        plan = Plan(mode="tools", steps=steps)
+        self.audit.append("", "recipe_reuse", recipe_id=recipe["id"], steps=len(steps))
+        result = await self._execute_plan(task, plan, on_event)
+        if result.get("status") == "completed":
+            self.recipes.mark_used(recipe["id"])
+        else:
+            self.recipes.retire(recipe["id"])
+            self.audit.append(
+                result.get("session_id") or "", "recipe_retired", recipe_id=recipe["id"]
+            )
+        return result
+
     async def _run_loop(
         self,
         task: str,
@@ -977,6 +1035,16 @@ class Agent:
         history = self.sessions.messages(session_id) if existing else []
         # 只有真正有进度的会话才算恢复；预创建的空会话仍然走入口规划。
         # 带图片时跳过入口规划：规划只看文本，图片要留给多模态主循环。
+        # 配方优先：同款任务做过就直接重放，省掉整轮推理。失败立刻作废并回落正常流程，
+        # 不允许"拿过期经验硬套"——重放失败比多跑一轮模型更贵。
+        if not history and not images and self.recipes is not None:
+            reuse = await self._try_recipe(task, on_event)
+            if reuse is not None and reuse.get("status") == "completed":
+                return reuse
+            if reuse is not None and reuse.get("session_id"):
+                # 重放失败已作废配方；沿用该会话继续跑，模型能看到失败证据
+                session_id = reuse["session_id"]
+
         if self.planner is not None and not history and not images and _needs_plan(task):
             plan = await self.planner.plan(
                 task, self.registry.list_tools(), self._memory_context_text(task)

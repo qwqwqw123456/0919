@@ -120,3 +120,44 @@ def test_validate_plan_catches_bad_scripts_and_tools() -> None:
     assert validate_plan(unknown_tool, tools)
     good = Plan(mode="script", code="print(6 * 7)")
     assert validate_plan(good, tools) is None
+
+
+def test_agent_reuses_recipe_without_model(tmp_path):
+    """配方命中时零模型调用直接重放，并记一次复用。"""
+    import json
+    import asyncio
+
+    from conftest import FakeSource, _registry
+    from doubao_agent.core.agent import Agent
+    from doubao_agent.core.audit import AuditLog
+    from doubao_agent.core.memory import MemoryStore
+    from doubao_agent.core.permissions import PermissionPolicy
+    from doubao_agent.core.recipe import RecipeStore
+    from doubao_agent.core.session import SessionStore
+    from doubao_agent.providers.mock import MockProvider
+
+    class FailProvider(MockProvider):
+        async def complete(self, messages, tools):  # type: ignore[override]
+            raise AssertionError("命中配方时不该调用模型")
+
+    async def build():
+        registry = await _registry(FakeSource())
+        db = tmp_path / "agent.db"
+        recipes = RecipeStore(db)
+        recipes.save("看一下磁盘占用，找出最大的目录", [{"tool": "fake.ping", "arguments": {}}])
+        agent = Agent(
+            registry=registry,
+            provider=FailProvider(),
+            policy=PermissionPolicy("auto"),
+            sessions=SessionStore(db),
+            audit=AuditLog(tmp_path / "runs"),
+            memory=MemoryStore(db),
+            recipes=recipes,
+            max_steps=2,
+        )
+        return agent, recipes
+
+    agent, recipes = asyncio.run(build())
+    result = asyncio.run(agent.run("看一下磁盘占用，找出最大的目录"))
+    assert result["status"] == "completed"
+    assert recipes.find("看一下磁盘占用，找出最大的目录")["uses"] >= 1
