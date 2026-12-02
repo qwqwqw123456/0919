@@ -229,13 +229,18 @@ def _fill_secrets(cfg: Config) -> dict[str, str]:
 def load_config(path: str | Path | None = None) -> Config:
     _load_local_env()
     cfg = Config()
-    cfg_path = Path(
-        path or os.environ.get("DOUBAO_AGENT_CONFIG") or (cfg.workspace / "agent.yaml")
-    )
-    if not cfg_path.exists():
-        legacy = Path("/workspace/agent.yaml")
-        if legacy.exists():
-            cfg_path = legacy
+    explicit = path or os.environ.get("DOUBAO_AGENT_CONFIG")
+    if explicit:
+        cfg_path = Path(explicit)
+    else:
+        # 未显式指定时按 cwd → workspace → 老路径 找第一份存在的配置；
+        # 只看 workspace 会让「在项目目录里跑 CLI」静默降级成默认配置。
+        candidates = [
+            Path.cwd() / "agent.yaml",
+            cfg.workspace / "agent.yaml",
+            Path("/workspace/agent.yaml"),
+        ]
+        cfg_path = next((item for item in candidates if item.exists()), candidates[0])
 
     cfg.config_path = cfg_path
     if cfg_path.exists():

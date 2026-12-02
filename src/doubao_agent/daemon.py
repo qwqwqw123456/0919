@@ -32,11 +32,17 @@ def alive(pid: int) -> bool:
     return True
 
 
-def health(port: int, timeout: float = 1.0) -> dict | None:
+def health(port: int, timeout: float = 3.0) -> dict | None:
+    # /api/health 会回全量工具与技能清单，实测序列化需 1.5~2s；
+    # 原来 1.0s 超时会把已正常起来的服务判成没起来。
+    token = (os.environ.get("AGENT_AUTH_TOKEN") or "").strip()
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/api/health")
+    if token:
+        # 控制台配了 auth_token 时 /api/* 全要鉴权，不带令牌会 401，
+        # daemon start 就会把已起来的服务误判成启动超时。
+        request.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(
-            f"http://127.0.0.1:{port}/api/health", timeout=timeout
-        ) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
     except Exception:  # noqa: BLE001 - 健康检查失败就是没起来
         return None

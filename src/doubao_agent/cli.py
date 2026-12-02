@@ -1029,6 +1029,15 @@ def _daemon_command(args: argparse.Namespace, cfg: Config) -> int:
         if pid and daemon.alive(pid):
             print(f"守护进程已在运行 pid={pid} port={port}")
             return 0
+        # 子进程沿用父进程实际加载的那份配置；写死 /workspace/agent.yaml
+        # 会让 daemon 静默跑在默认配置上（模型/autopilot 全不对）。
+        config_file = (
+            str(Path(args.config).resolve())
+            if args.config
+            else str(Path(cfg.config_path).resolve())
+            if str(cfg.config_path)
+            else "/workspace/agent.yaml"
+        )
         subprocess.Popen(
             [
                 sys.executable,
@@ -1036,7 +1045,7 @@ def _daemon_command(args: argparse.Namespace, cfg: Config) -> int:
                 "doubao_agent.daemon",
                 "--config",
                 # 必须给绝对路径：子进程 cwd 是 workspace，相对路径会在那边解析不到而超时
-                str(Path(args.config).resolve()) if args.config else "/workspace/agent.yaml",
+                config_file,
                 "--port",
                 str(port),
                 "--workspace",
