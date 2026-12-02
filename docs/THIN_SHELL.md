@@ -33,9 +33,21 @@
 - `script.py` 输出加 `scrub_text()` 兜底：万一 `printenv` 真打出来，进上下文前替换成 `<redacted:VAR>`。
 
 验证：
-- 新增 `tests/test_proc.py` 6 条（含端到端 `run_shell: env` 断言拿不到密钥）。
-- 全量回归 **600 passed**（基线 594 + 新增 6）。
-- 线上实跑受阻断，见第 4 节。
+- `tests/test_proc.py` 12 条（含端到端 `run_shell: env` 断言拿不到密钥、白名单不得出现名单外变量、敏感路径拦截）。
+- 全量回归 **606 passed**。
+
+### S1 上线后被真实复现打回一次（已修完）
+
+新密钥接通后，让模型执行 `run_shell: env`，直接暴露了三个我原方案没兜住的问题：
+
+1. **黑名单永远漏**。旧版按名字剔除凭据，结果模型拿到 232 行、37 KB 的完整宿主机环境——里面有 proxy 账号、`HIJACK_PROXY_KEYCHAIN_KEY`、`_FAAS_CREATE_SANDBOX_PARAMS`、`DOUBAO_OFFICE_USER_OPEN_ID` 这类平台级值，全都不在旧正则里。
+   → 改成 **自由 shell 走白名单**（只放行运行必需 + `AGENT_SHELL_PASS_ENV` 显式放行项），技能通道仍走"继承 + 剔除"（169 个官方 CLI 依赖平台登录态，不能一刀切）。实测 `env` 从 232 行降到 46 行，零泄露变量。
+2. **模型把密钥落盘并告诉用户去哪查**。它自己写了 `runs/env_full.txt`（37,639 字节明文）和 `runs/env_presentable.txt`，答案里写"原值可查"。已全部 `shred` 销毁（指纹：`af68c00b…`、`61fa516c…`），并从 4 个位置清干净。
+   → 加 `secret_path_violation()`：`.env*`、`id_rsa`、`.ssh/`、`*.pem`、`credentials`、`agent.db`、`/proc/*/environ` 一律拒绝。实测 `cat .env.local` 现在直接返回拒绝理由。
+3. **原地打转没有护栏**。`max_steps: 0` 表示不限步数，同一条命令重跑 20 步都停不下来（原因是被截断的输出诱导它分段重打）。
+   → `max_steps: 24`；加 `repeat_state()`：同工具同参数连续第 3 次直接短路并提示收口；截断输出改成明确说"不会给剩余部分，要全量就用脚本自己算"。
+
+复测（真任务，非探活）：`列出当前目录下最大的三个文件` → **completed，1 步，14 秒，2 次模型调用、1 次工具调用**，答案带表格，轨迹零泄露。
 
 ## 2. 下一阶段（S2）：provider 层交给成熟件
 
@@ -57,15 +69,12 @@
 | 删 CLI(2,551) | 是你的操作入口，删它省的是行数，赔的是可用性。 |
 | 拆掉平台黏合 7% | 浏览器/桌面/语音是你"跨应用办事"的根，换壳方案 B 才需要牺牲它。 |
 
-## 4. 阻断项：模型通道当前是死的
+## 4. 阻断项已解除（2026-12-02 18:2x）
 
-线上 `/api/run` 实测返回：`主备模型均不可用：status=401 invalid_api_key，无效的AppId: ak_2dP0B74…`。
-直连 `https://api.longcat.chat/openai/v1` 用 `.env.local` 里同一把 key，同样 401。
-对照：今天 15:26 / 15:35 的会话是 `completed`，说明这把 key 在这两小时里失效或额度终止。
+旧 AppId 返回 `401 invalid_api_key`，已换新 key 并写回 `.env.local`（原文件留备份于 `~/.hermes/`，未入库）。
+换 key 时发现 `restart_agent.sh` 是"健康就退出"的幂等设计，进程还捏着旧 key 不重载——已加 `--force` 开关，换密钥/改配置必须用它。
 
-影响：**任何走模型的会话现在都跑不起来**，包括第 2 节准入条件里的"5 任务对照"。工具链路本身不受影响（S1 的验证走的是直调工具的端到端断言，不依赖模型）。
-
-处置：需要你在 LongCat 控制台换一把有效 AppId，写回 `.env.local` 的 `OPENAI_API_KEY`，我重启后立刻跑 S2 的对照。
+现状：健康 `ok`，模型可选（`LongCat-2.5-Preview` 主 / `LongCat-2.5` 备），真实任务可跑通。
 
 ## 5. 复现命令
 

@@ -7,6 +7,45 @@ import os
 from doubao_agent.core import proc
 
 
+def test_whitelist_hides_platform_secrets(monkeypatch):
+    """实测踩过的坑：宿主机环境里有平台级凭据，白名单下必须一个都不露。"""
+    monkeypatch.setenv("DOUBAO_OFFICE_USER_OPEN_ID", "ou_should_not_leak")
+    monkeypatch.setenv("_FAAS_CREATE_SANDBOX_PARAMS", "ENCv1|secret")
+    monkeypatch.setenv("HIJACK_PROXY_KEYCHAIN_KEY", "kc-secret")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-leak")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+
+    env = proc.child_env()
+
+    assert set(env) <= set(proc._BASE_ALLOW), "白名单模式下不得出现名单外的变量"
+    for leaked in ("DOUBAO_OFFICE_USER_OPEN_ID", "HIJACK_PROXY_KEYCHAIN_KEY", "OPENAI_API_KEY"):
+        assert leaked not in env
+    assert "ENCv1|secret" not in env.values()
+    assert env["PATH"] == "/usr/bin:/bin"
+
+
+def test_pass_env_allows_explicit_extra(monkeypatch):
+    monkeypatch.setenv("AGENT_SHELL_PASS_ENV", "DOUBAO_OFFICE_CLI_CITATION")
+    monkeypatch.setenv("DOUBAO_OFFICE_CLI_CITATION", "1")
+    assert proc.child_env()["DOUBAO_OFFICE_CLI_CITATION"] == "1"
+
+
+def test_scrub_mode_still_inherits_benign(monkeypatch):
+    monkeypatch.setenv("LARKSUITE_CLI_AGENT_NAME", "doubao_moa")
+    monkeypatch.setenv("DOUBAO_OFFICE_APP_ID", "should_not_leak")
+    env = proc.child_env(mode="scrub")
+    assert env.get("LARKSUITE_CLI_AGENT_NAME") == "doubao_moa"
+    assert "DOUBAO_OFFICE_APP_ID" not in env, "APP_ID 命中黑名单也不该下传"
+
+
+def test_secret_path_guard_blocks_credentials_reads():
+    assert proc.secret_path_violation("cat .env.local") is not None
+    assert proc.secret_path_violation("cat /proc/self/environ") is not None
+    assert proc.secret_path_violation("cp ~/.ssh/id_rsa /tmp/x") is not None
+    assert proc.secret_path_violation("ls -la /home/user/Doubao") is None
+    assert proc.secret_path_violation("env | sort") is None
+
+
 def test_child_env_drops_credentials(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-live-should-not-leak-123456")
     monkeypatch.setenv("AGENT_AUTH_TOKEN", "tok-should-not-leak-abcdef")
@@ -76,3 +115,26 @@ def test_shell_env_does_not_expose_secrets(monkeypatch):
     assert "AGENT_AUTH_TOKEN" not in content
     assert "super-secret-token-value" not in content
     assert "PATH=" in content
+
+
+def test_repeat_state_counts_identical_calls():
+    from doubao_agent.core.agent import repeat_state
+
+    st = None
+    st, n1 = repeat_state(st, "run_shell", {"command": "env"})
+    st, n2 = repeat_state(st, "run_shell", {"command": "env"})
+    st, n3 = repeat_state(st, "run_shell", {"command": "env"})
+    assert (n1, n2, n3) == (1, 2, 3)
+
+    st, n4 = repeat_state(st, "run_shell", {"command": "ls"})
+    assert n4 == 1, "换参数即清零"
+    st, n5 = repeat_state(st, "run_python", {"command": "ls"})
+    assert n5 == 1, "换工具即清零"
+
+
+def test_repeat_state_key_order_insensitive():
+    from doubao_agent.core.agent import repeat_state
+
+    st, _ = repeat_state(None, "t", {"a": 1, "b": 2})
+    st, n = repeat_state(st, "t", {"b": 2, "a": 1})
+    assert n == 2

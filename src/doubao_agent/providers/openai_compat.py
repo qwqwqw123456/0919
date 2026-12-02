@@ -8,6 +8,22 @@ from typing import Any
 
 import httpx
 
+_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _model_lock() -> asyncio.Lock:
+    """同一事件循环内串行化模型请求。
+
+    LongCat 这类端点对同一 key 的并发请求直接回 401 invalid_api_key（实测 3 并发全 401、
+    单发 200），并发打过去等于整批失败，只能排队发；同进程的自主循环与定时任务共用这把锁。
+    """
+    loop = asyncio.get_running_loop()
+    lock = _LOCKS.get(id(loop))
+    if lock is None:
+        lock = asyncio.Lock()
+        _LOCKS[id(loop)] = lock
+    return lock
+
 
 class OpenAICompatProvider:
     """OpenAI 兼容端点。
@@ -107,11 +123,12 @@ class OpenAICompatProvider:
         if self._client_kw is not None:
             temp = httpx.AsyncClient(**self._client_kw)
             live = temp
-        try:
-            return await self._complete_with(live, payload, timeout, attempts, net, started)
-        finally:
-            if temp is not None:
-                await temp.aclose()
+        async with _model_lock():
+            try:
+                return await self._complete_with(live, payload, timeout, attempts, net, started)
+            finally:
+                if temp is not None:
+                    await temp.aclose()
 
     async def _complete_with(self, live, payload, timeout, attempts, net, started):
         last: Exception | None = None
@@ -122,7 +139,13 @@ class OpenAICompatProvider:
                     kwargs["timeout"] = timeout
                 response = await live.post("/chat/completions", **kwargs)
                 if response.status_code >= 400:
-                    retryable = net is not None and response.status_code in net.retry_status
+                    body_text = response.text or ""
+                    # 厂商把「同 key 并发」也回成 401 invalid_api_key：串行锁只在本进程生效，
+                    # 跨进程（手动 run + 守护进程）撞上了靠退避重试接住，不能一律当密钥失效。
+                    concurrent_auth = response.status_code == 401 and "invalid_api_key" in body_text
+                    retryable = concurrent_auth or (
+                        net is not None and response.status_code in net.retry_status
+                    )
                     # 用异常把状态码带上，避免上层只能看字符串
                     err = httpx.HTTPStatusError(
                         f"HTTP {response.status_code}: {(response.text or '')[:400]}",
@@ -131,7 +154,12 @@ class OpenAICompatProvider:
                     )
                     if retryable and attempt + 1 < attempts:
                         last = err
-                        await asyncio.sleep(self.policy.sleep_backoff("net", attempt + 1))
+                        delay = (
+                            self.policy.sleep_backoff("net", attempt + 1)
+                            if self.policy is not None
+                            else 1.0 + attempt
+                        )
+                        await asyncio.sleep(delay)
                         continue
                     raise err
                 body = response.json()

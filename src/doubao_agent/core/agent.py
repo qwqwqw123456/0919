@@ -65,6 +65,25 @@ _UNTRUSTED_FOOTER = "【工具输出结束】"
 _MARK_RE = re.compile(r"<<\s*/?\s*(?:UNTRUSTED|END)(?:\s*:[^>]*)?\s*>>", re.I)
 
 
+_REPEAT_LIMIT = 3
+
+
+def repeat_state(
+    prev: tuple[str, int] | None, name: str, arguments: dict[str, Any] | None
+) -> tuple[tuple[str, int], int]:
+    """统计「同一工具 + 同一参数」连续调用次数，用于拦住"成功但毫无进展"的原地打转。
+
+    失败重试已有 fail_streak 兜底；这里管的是另一种：每次调用都 ok，参数一模一样，
+    结果永远不会变，模型却反复重来（实测一次 15 步都停不下来）。
+    """
+    import json as _json
+
+    sig = f"{name}|{_json.dumps(arguments or {}, sort_keys=True, ensure_ascii=False)}"
+    if prev is not None and prev[0] == sig:
+        return (sig, prev[1] + 1), prev[1] + 1
+    return (sig, 1), 1
+
+
 def _new_nonce() -> str:
     return secrets.token_hex(6)
 
@@ -883,6 +902,7 @@ class Agent:
         await self._emit(on_event, {"type": "start", "session": session_id, "task": task})
 
         self._nonce = _new_nonce()
+        self._repeat: tuple[str, int] | None = None   # 每次运行重置原地打转计数
         dynamic = self._system_prompt_for(task)
 
         # 第一条永远是逐字节相同的静态 SYSTEM_PROMPT；可变段单独成条紧随其后
@@ -1022,7 +1042,23 @@ class Agent:
                     break
                 call_id = tc.get("id") or f"call_{step}_{index}"
                 await self._emit(on_event, {"type": "tool_start", "tool": tc["name"]})
-                result = await self._execute(tc["name"], tc.get("arguments") or {}, call_id, session_id, step=step)
+                self._repeat, carried = repeat_state(
+                    getattr(self, "_repeat", None), tc["name"], tc.get("arguments")
+                )
+                if carried >= _REPEAT_LIMIT:
+                    result = ToolResult(
+                        call_id=call_id,
+                        ok=False,
+                        error=(
+                            f"同一调用（工具和参数完全相同）已连续第 {carried} 次返回，结果不会变化"
+                            "｜请直接用已有结果收口，或换参数、换工具；不要再重复调用"
+                        ),
+                    )
+                    self.audit.append(
+                        session_id, "repeat_guard", tool=tc["name"], count=carried, step=step,
+                    )
+                else:
+                    result = await self._execute(tc["name"], tc.get("arguments") or {}, call_id, session_id, step=step)
                 # 同一工具连续砸两次就别再试同一招，把提示塞回模型，让它换路
                 streak = getattr(self, "_fail_streak", {})
                 if result.ok:

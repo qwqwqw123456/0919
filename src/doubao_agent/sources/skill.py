@@ -104,7 +104,7 @@ class SkillSource:
             if skill.runtime == "python"
             else ["/bin/bash", str(entry_path)]
         )
-        env = child_env({"SKILL_NAME": skill.name, "SKILL_DIR": str(skill.directory)})
+        env = child_env({"SKILL_NAME": skill.name, "SKILL_DIR": str(skill.directory)}, mode="scrub")
 
         # 会话级取消优先于源级取消，互不干扰（与脚本通道同口径）。
         cancel_event = call.cancel_event or self.cancel_event

@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..core.proc import child_env, cpu_guard, kill_group, scrub_text
+from ..core.proc import child_env, cpu_guard, kill_group, scrub_text, secret_path_violation
 from ..types import Risk, SourceKind, ToolCall, ToolResult, ToolSpec
 
 
@@ -88,7 +88,15 @@ class ScriptSource:
     def _truncate(self, text: str) -> str:
         if len(text) <= _MAX_OUTPUT:
             return text
-        return text[:_MAX_OUTPUT] + f"\n...[truncated {len(text) - _MAX_OUTPUT} chars]"
+        # 只说"被截断"会诱导模型把同一命令重跑一遍再贴下一段（实测一跑 20 步）。
+        # 明确告诉它：想要全量就用脚本自己算，不要重复打印。
+        cut = len(text) - _MAX_OUTPUT
+        return (
+            text[:_MAX_OUTPUT]
+            + f"\n...[已截断 {cut} 字符，本次不会给出剩余部分]\n"
+            "需要全量内容或统计结果，请用 run_python 对目标直接计算/摘要，"
+            "不要重复执行同一命令分段打印。"
+        )
 
     def _resolve_cwd(self, raw: Any) -> Path:
         """把 cwd 固定在工作区内，阻断参数越界到工作区之外。"""
@@ -133,6 +141,11 @@ class ScriptSource:
             argv = ["/bin/bash", "-c", command]
         else:
             return ToolResult(call_id=call.call_id, ok=False, error=f"unknown script tool: {call.name}")
+
+        # 自由 shell 最容易把凭据读出来：先在命令/代码层面拦一次。
+        violation = secret_path_violation(command if call.name == "run_shell" else code)
+        if violation:
+            return ToolResult(call_id=call.call_id, ok=False, error=violation)
 
         # 优先使用本次调用携带的取消信号，实现会话级取消互不干扰。
         cancel_event = call.cancel_event or self.cancel_event
