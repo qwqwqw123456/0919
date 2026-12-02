@@ -1,5 +1,7 @@
 # 体系审查报告 REVIEW
 
+> 数字口径：本文件写于 11 月下旬，已滞后。文件数 / 行数 / 测试数 / 工具数一律以 `docs/STATE.md`（`scripts/state.py` 自动生成）为准。
+
 > 审查对象：`qwqwqw123456/0919` 仓库，分支 `feat/evolution-layer`，commit `7f0972b`，工作区 clean。
 > 审查方法：`src/doubao_agent/` 源码逐文件实读 + 关键缺陷本机实测复现 + 全量回归 `pytest -q`。
 > 基线实测：`src/doubao_agent` 48 个 Python 文件 / 8371 行；`tests` 30 个 `test_*.py`（含 `conftest.py` 共 31 个）/ 3527 行；`eval` 1 个 / 132 行；`skills` 4 个技能目录 / 7 个文件 / 339 行；全仓 82 个 Python 文件 / 12221 行；SQLite 16 张业务表（10 个 Store）；**177 passed**（3 个第三方/配置类弃用告警）；版本 0.2.0。

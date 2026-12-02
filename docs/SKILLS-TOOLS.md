@@ -1,5 +1,7 @@
 # 工具与技能总账（2026-11-26 实盘核对，含旧框架整合）
 
+> 数字口径：本文件写于 11 月下旬，已滞后。文件数 / 行数 / 测试数 / 工具数一律以 `docs/STATE.md`（`scripts/state.py` 自动生成）为准。
+
 > 口径：本文件所有数字来自本机实跑（`doubao-agent tools` / `doubao-agent skills` / `scripts/sync_skills.py`），
 > 不是估计值。技能目录 = `/home/user/agent-state/skills`（`agent.yaml: skills_dir`）。
 
