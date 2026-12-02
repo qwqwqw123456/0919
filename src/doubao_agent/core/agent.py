@@ -1013,10 +1013,28 @@ class Agent:
                 return None
             steps.append({"tool": tool, "arguments": step.get("arguments") or {}})
         plan = Plan(mode="tools", steps=steps)
-        self.audit.append("", "recipe_reuse", recipe_id=recipe["id"], steps=len(steps))
-        result = await self._execute_plan(task, plan, on_event)
+        # 复用是加速路径，必须有硬上限：实测它会因并发/环境问题卡住整轮，
+        # 卡住时收回会话、作废配方，交回正常流程，绝不让主入口无限等。
+        try:
+            result = await asyncio.wait_for(
+                self._execute_plan(task, plan, on_event), timeout=90
+            )
+        except asyncio.TimeoutError:
+            sid = self._live_session_id
+            if sid:
+                try:
+                    self.sessions.finish(sid, "配方重放超过 90s，已中止并改走正常流程", "failed")
+                except Exception:  # noqa: BLE001 - 收尾失败不影响回落
+                    pass
+                self._live_session_id = None
+            self.recipes.retire(recipe["id"])
+            self.audit.append(sid or "", "recipe_timeout", recipe_id=recipe["id"])
+            return None
         if result.get("status") == "completed":
             self.recipes.mark_used(recipe["id"])
+            self.audit.append(
+                result.get("session_id") or "", "recipe_reuse", recipe_id=recipe["id"], steps=len(steps)
+            )
         else:
             self.recipes.retire(recipe["id"])
             self.audit.append(
