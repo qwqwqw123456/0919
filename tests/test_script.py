@@ -42,7 +42,7 @@ async def test_script_rejects_cwd_outside_workspace(tmp_path) -> None:
             ToolCall(name="run_shell", arguments={"command": "pwd", "cwd": bad}, call_id="s3")
         )
         assert result.ok is False
-        assert "outside workspace" in (result.error or "")
+        assert "outside allowed roots" in (result.error or "")
 
 
 async def test_script_runs_in_workspace_subdir(tmp_path) -> None:

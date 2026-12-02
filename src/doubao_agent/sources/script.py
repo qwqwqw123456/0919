@@ -46,9 +46,11 @@ class ScriptSource:
         default_timeout: float = 120.0,
         max_cpu_seconds: float = 0.0,
         cancel_event: asyncio.Event | None = None,
+        extra_roots: list[str] | None = None,
         name: str = "script",
     ) -> None:
         self.workspace = Path(workspace)
+        self.extra_roots = list(extra_roots or [])
         self.risk = risk
         self.name = name
         self.default_timeout = default_timeout
@@ -98,15 +100,29 @@ class ScriptSource:
             "不要重复执行同一命令分段打印。"
         )
 
+    # 允许显式放行的额外根目录：代码仓库通常不在工作区里，死限在工作区会让
+    # `git status` 这类命令必然失败（实测任务因此整单 failed）。敏感路径拦截照旧生效。
+    def _roots(self) -> list[Path]:
+        roots = [self.workspace.resolve()]
+        for extra in getattr(self, "extra_roots", []) or []:
+            try:
+                path = Path(extra).expanduser().resolve()
+            except (OSError, RuntimeError):
+                continue
+            if path.is_dir():
+                roots.append(path)
+        return roots
+
     def _resolve_cwd(self, raw: Any) -> Path:
-        """把 cwd 固定在工作区内，阻断参数越界到工作区之外。"""
+        """把 cwd 固定在工作区或已放行的根目录内，阻断参数越界。"""
         root = self.workspace.resolve()
         target = Path(str(raw or root)).expanduser()
         if not target.is_absolute():
             target = root / target
         target = target.resolve()
-        if not target.is_relative_to(root):
-            raise ValueError(f"cwd outside workspace: {target}")
+        if not any(target.is_relative_to(item) for item in self._roots()):
+            allowed = "、".join(str(item) for item in self._roots())
+            raise ValueError(f"cwd outside allowed roots: {target}（可用：{allowed}）")
         return target
 
     @staticmethod

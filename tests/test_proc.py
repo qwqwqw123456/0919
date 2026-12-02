@@ -138,3 +138,26 @@ def test_repeat_state_key_order_insensitive():
     st, _ = repeat_state(None, "t", {"a": 1, "b": 2})
     st, n = repeat_state(st, "t", {"b": 2, "a": 1})
     assert n == 2
+
+
+def test_shell_can_enter_explicit_root_but_not_elsewhere(tmp_path):
+    """代码仓库不在工作区里：放行显式根目录，但工作区外其它路径仍拒。"""
+    import asyncio
+
+    from doubao_agent.sources.script import ScriptSource
+    from doubao_agent.types import ToolCall
+
+    ws = tmp_path / "ws"
+    repo = tmp_path / "repo"
+    other = tmp_path / "other"
+    for d in (ws, repo, other):
+        d.mkdir()
+
+    src = ScriptSource(ws, extra_roots=[str(repo)])
+    assert src._resolve_cwd(str(repo)).name == "repo"
+    try:
+        src._resolve_cwd(str(other))
+    except ValueError as exc:
+        assert "outside allowed roots" in str(exc)
+    else:
+        raise AssertionError("工作区外未放行路径必须被拒")

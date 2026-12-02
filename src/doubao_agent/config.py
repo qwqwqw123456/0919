@@ -85,7 +85,11 @@ class Config:
         default_factory=lambda: Path(os.environ.get("AGENT_TOOLBOX_CATALOG") or "")
     )
     script_risk: str = "L1"            # 脚本通道的风险等级：L1 直接执行，L2 起需确认
-    script_max_cpu: float = 0.0        # 脚本 CPU 时间上限（秒），0 表示不限
+    script_max_cpu: float = 0.0
+    # 同一步骤判「没进展」后的冷却秒数，避免重启/巡检时原地重开同一任务
+    autopilot_dedupe_seconds: float = 0.0
+    # 允许 shell 进入的额外根目录（例如代码仓库）；空表示只限工作区。敏感路径拦截不受影响。
+    shell_roots: list[str] = field(default_factory=list)        # 脚本 CPU 时间上限（秒），0 表示不限
     record_recipes: bool = True        # 成功任务自动录制为可零模型回放的配方
     evolution_enabled: bool = True     # 技能用量遥测 + 生命周期审计（抄自 Hermes curator）
     evolution_stale_days: int = 14     # 多久没用算闲置
@@ -267,6 +271,9 @@ def load_config(path: str | Path | None = None) -> Config:
                 cfg.toolbox_catalog = Path(str(catalog)).expanduser()
         cfg.script_risk = data.get("script_risk", cfg.script_risk)
         cfg.script_max_cpu = float(data.get("script_max_cpu", cfg.script_max_cpu))
+        roots = data.get("shell_roots") or []
+        if isinstance(roots, (list, tuple)):
+            cfg.shell_roots = [str(item) for item in roots if str(item).strip()]
         cfg.record_recipes = bool(data.get("record_recipes", cfg.record_recipes))
         evolution = data.get("evolution") or {}
         if isinstance(evolution, dict):
@@ -335,6 +342,9 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.autonomy_slim_tools = bool(data.get("autonomy_slim_tools", cfg.autonomy_slim_tools))
         cfg.autopilot_enabled = bool(data.get("autopilot_enabled", cfg.autopilot_enabled))
         cfg.autopilot_interval = max(30.0, float(data.get("autopilot_interval", cfg.autopilot_interval)))
+        cfg.autopilot_dedupe_seconds = max(
+            0.0, float(data.get("autopilot_dedupe_seconds", cfg.autopilot_dedupe_seconds))
+        )
         cfg.repair_rounds = max(0, int(data.get("repair_rounds", cfg.repair_rounds)))
         cfg.tool_retries = max(0, int(data.get("tool_retries", cfg.tool_retries)))
         limits = data.get("tool_rate_limits")

@@ -141,7 +141,7 @@ def _hint_text(hint: dict[str, Any], orig: str) -> str:
 
 async def step_once(runtime: Any, hook: Any = None) -> dict[str, Any]:
     """推进目标一步；没有可推进目标时返回 skip，不产生模型调用。"""
-    store = GoalStore(runtime.config.db_path)
+    store = GoalStore(runtime.config.db_path, dedupe_seconds=getattr(runtime.config, "autopilot_dedupe_seconds", 0))
     plan = store.plan()
     if plan is None:
         return {"skip": "no_goal"}

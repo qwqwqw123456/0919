@@ -20,6 +20,8 @@ toolbox:
   enabled: true
   catalog: toolbox.yaml
 script_max_cpu: 0
+shell_roots:
+- /home/user/Doubao/chats/1413030229010434   # 代码仓库在交付目录下，shell 要能进去跑 git/测试
 record_recipes: true
 pipeline:
   enabled: true
@@ -39,6 +41,7 @@ context_limit: 40  # 40 条才压缩：保住早期口径，压太早会丢前�
 scheduler_enabled: true
 autopilot_enabled: true      # 常驻自主推进：serve 自己挑目标往下走
 autopilot_interval: 180.0    # 走完一轮才睡，实测 3 分钟节拍够用
+autopilot_dedupe_seconds: 900   # 同一步骤失败后 15 分钟内不重开
 autopilot_step_timeout: 900.0 # 单步硬上限：无人值守不许一步挂死
 scheduler_interval: 30
 max_steps: 24

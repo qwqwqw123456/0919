@@ -105,3 +105,20 @@ def test_drop_goal(store):
     assert store.drop(goal["id"]) is True
     assert store.get(goal["id"])["status"] == "dropped"
     assert store.plan() is None
+
+
+def test_cooling_skips_step_just_failed(tmp_path):
+    """同一步骤刚判没进展，冷却窗口内不该原地重开。"""
+    from doubao_agent.core.autonomy import GoalStore
+
+    store = GoalStore(tmp_path / "a.db", dedupe_seconds=900)
+    goal = store.add("修 cwd 限制", "让 shell 能进仓库")
+    step = store.add_step(goal["id"], "放行根目录", "git status 通过") if hasattr(store, "add_step") else None
+    if step is None:
+        import pytest
+
+        pytest.skip("GoalStore 无 add_step")
+    store.record(goal["id"], "no_progress", summary="还是 outside workspace", step_id=step["id"])
+    assert store.next_task(goal["id"]) is None
+    store2 = GoalStore(tmp_path / "a.db", dedupe_seconds=0)
+    assert store2.next_task(goal["id"]) is not None

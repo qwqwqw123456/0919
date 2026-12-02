@@ -153,6 +153,7 @@ class Runtime:
                 risk=script_risk,
                 max_cpu_seconds=config.script_max_cpu,
                 cancel_event=cancel_event,
+                extra_roots=list(getattr(config, "shell_roots", []) or []),
             )
         )
 

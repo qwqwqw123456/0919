@@ -79,8 +79,11 @@ STALL_LIMIT = 2
 
 
 class GoalStore:
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, dedupe_seconds: float = 0.0) -> None:
         self.db_path = Path(db_path)
+        # 同一步骤刚被判「没进展」就立刻重开，等于把同一句话再喂一遍：
+        # 冷却窗口内直接不派，交给下一轮或人工。0 表示不启用。
+        self.dedupe_seconds = float(dedupe_seconds or 0.0)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._conn = connect_db(self.db_path)
@@ -205,6 +208,20 @@ class GoalStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def _cooling(self, goal_id: int, step_id: int | None) -> bool:
+        """该步骤刚失败过且仍在冷却窗口内：返回 True，避免原地重开。"""
+        if not self.dedupe_seconds:
+            return False
+        cutoff = time.time() - self.dedupe_seconds
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT verdict, ts FROM autonomy_runs WHERE goal_id=? AND "
+                "(step_id IS ? OR (step_id IS NULL AND ? IS NULL)) "
+                "ORDER BY ts DESC LIMIT 1",
+                (goal_id, step_id, step_id),
+            ).fetchone()
+        return bool(row) and row["verdict"] == "no_progress" and float(row["ts"]) >= cutoff
+
     def next_task(self, goal_id: int) -> dict[str, Any] | None:
         """下一步：先做没完成的步骤；全部做完但目标未验收时，给一张“收口”任务卡。"""
         goal = self.get(goal_id)
@@ -212,6 +229,8 @@ class GoalStore:
             return None
         for step in self.steps(goal_id):
             if step["status"] in ("pending", "running", "failed"):
+                if self._cooling(goal_id, step["id"]):
+                    continue
                 return {
                     "goal_id": goal["id"],
                     "goal_title": goal["title"],
