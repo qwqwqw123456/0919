@@ -44,3 +44,49 @@ def test_tool_groups_declared():
         assert expected in prefixes
     for _, triggers in Agent._TOOL_GROUPS:
         assert triggers and all(isinstance(t, str) for t in triggers)
+
+
+def test_snapshot_bundles_state_without_subprocess():
+    """一次拿齐状态：纯 /proc 读取，不起子进程，不建事件循环。"""
+    from doubao_agent.sources.system import _format_snapshot, _snapshot
+
+    data = _snapshot("/tmp")
+    for key in ("cpu_count", "memory_kb", "disk", "listening_ports", "top_processes"):
+        assert key in data
+    assert data["memory_kb"]["total"] is None or data["memory_kb"]["total"] > 0
+    text = _format_snapshot(data)
+    assert "CPU：" in text and "内存：" in text
+
+
+def test_overview_bundles_sessions_and_audit(tmp_path):
+    """总览工具一次拿齐会话计数+审计条数，且第二次命中缓存明显更快。"""
+    import json
+    import sqlite3
+    import time
+
+    from doubao_agent.sources.system import _overview
+
+    runs = tmp_path / "runs"
+    (runs / "s1").mkdir(parents=True)
+    (tmp_path / ".agent").mkdir()
+    db = tmp_path / ".agent" / "agent.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE sessions (status TEXT)")
+        conn.executemany("INSERT INTO sessions VALUES (?)", [("completed",), ("completed",), ("failed",)])
+    (runs / "s1" / "audit.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"ts": "2026-12-02T01:00:00", "n": 1}),
+                json.dumps({"ts": "2026-12-01T01:00:00", "n": 2}),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cold = _overview(str(tmp_path), str(db), str(runs), "2026-12-02")
+    assert cold["sessions"]["by_status"] == {"completed": 2, "failed": 1}
+    assert cold["audit"]["matched"] == 1 and cold["audit"]["total"] == 2
+
+    start = time.perf_counter()
+    warm = _overview(str(tmp_path), str(db), str(runs), "2026-12-02")
+    assert time.perf_counter() - start < 0.5
+    assert warm["audit"]["matched"] == 1

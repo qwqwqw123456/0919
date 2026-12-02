@@ -7,7 +7,7 @@ from doubao_agent.types import Risk, ToolCall
 async def test_system_status_reports_readonly_metrics(tmp_path) -> None:
     source = SystemSource(tmp_path)
     specs = await source.list_tools()
-    assert len(specs) == 2
+    assert {s.name for s in specs} == {"status", "snapshot", "overview", "net_check"}
     status = next(s for s in specs if s.name == "status")
     assert status.risk is Risk.READ and status.idempotent is True
 

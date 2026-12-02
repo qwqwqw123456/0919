@@ -185,7 +185,9 @@ class Runtime:
 
         knowledge = KnowledgeStore(config.db_path, aembed=aembed)
         registry.add_source(KnowledgeSource(knowledge))
-        registry.add_source(SystemSource(config.workspace))
+        registry.add_source(
+            SystemSource(config.workspace, db_path=config.db_path, runs_dir=config.runs_dir)
+        )
         voice_src: VoiceSource | None = None
         if getattr(config, "voice_enabled", True):
             # 回复函数要用 Runtime 实例，而实例在 build 末尾才构造：先占位，构造后回填
