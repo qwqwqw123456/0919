@@ -246,6 +246,12 @@ def create_app(config: Config) -> FastAPI:
         approver = SuspendApprover(config.db_path, getattr(config, "approval_timeout", 1800.0) or 1800.0)
         runtime = await Runtime.build(config, approver)
         state["runtime"] = runtime
+        # 上次进程被杀留下的 running 会话会一直占着并发位，看起来像“新任务排队不动”。
+        # 启动时统一收尾：进程都不在了，这些会话不可能再推进。
+        try:
+            runtime.agent.sessions.reap_stale_running()
+        except Exception:  # noqa: BLE001 - 收尾失败不该挡住启动
+            pass
         state["a2a"] = A2AHandler(runtime, _base_url(config))
         scheduler_task = None
         watcher_task = None

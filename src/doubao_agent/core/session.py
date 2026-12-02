@@ -102,6 +102,22 @@ class SessionStore:
             )
             self._conn.commit()
 
+    def reap_stale_running(self, stale_seconds: float = 900.0) -> int:
+        """把上个进程留下的 running 会话收尾，别让僵尸会话占并发。"""
+        cutoff = self._now() - stale_seconds
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM sessions WHERE status = 'running' AND updated_at < ?", (cutoff,)
+            ).fetchall()
+            ids = [row[0] for row in rows]
+            for sid in ids:
+                self._conn.execute(
+                    "UPDATE sessions SET status = 'failed', result = ?, updated_at = ? WHERE id = ?",
+                    ("上一次进程退出时遗留的会话，已自动收尾", self._now(), sid),
+                )
+            self._conn.commit()
+            return len(ids)
+
     def append_message(self, session_id: str, step: int, payload: dict[str, Any]) -> None:
         with self._lock:
             self._conn.execute(
