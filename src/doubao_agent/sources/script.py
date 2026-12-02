@@ -1,30 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import signal
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
+from ..core.proc import child_env, cpu_guard, kill_group, scrub_text
 from ..types import Risk, SourceKind, ToolCall, ToolResult, ToolSpec
 
-
-def _set_cpu_limit(seconds: float):
-    """Return a preexec_fn that caps CPU time in the child (0 disables)."""
-    if seconds <= 0:
-        return None
-
-    def _limit() -> None:
-        import resource
-
-        try:
-            resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds))
-        except (ValueError, OSError):
-            pass
-
-    return _limit
 
 _MAX_OUTPUT = 8000
 
@@ -120,18 +104,7 @@ class ScriptSource:
     @staticmethod
     async def _kill_tree(process: asyncio.subprocess.Process) -> None:
         """回收整个进程组，避免 bash 拉起的子进程变成孤儿。"""
-        if process.returncode is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
-        try:
-            await process.wait()
-        except ProcessLookupError:
-            pass
+        await kill_group(process)
 
     async def call_tool(self, call: ToolCall) -> ToolResult:
         started = time.perf_counter()
@@ -177,7 +150,8 @@ class ScriptSource:
                 cwd=cwd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                preexec_fn=_set_cpu_limit(self.max_cpu_seconds),
+                env=child_env(),
+                preexec_fn=cpu_guard(self.max_cpu_seconds),
                 start_new_session=True,
             )
             self._processes.add(process)
@@ -232,7 +206,7 @@ class ScriptSource:
             parts.append(f"[stdout]\n{out.rstrip()}")
         if err:
             parts.append(f"[stderr]\n{err.rstrip()}")
-        content = self._truncate("\n".join(parts) or "(no output)")
+        content = self._truncate(scrub_text("\n".join(parts)) or "(no output)")
         code = process.returncode
         if code is None:
             return ToolResult(

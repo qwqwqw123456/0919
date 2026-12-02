@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import signal
 import sys
 import time
 from pathlib import Path
 
+from ..core.proc import child_env, kill_group
 from ..skills import Skill, SkillManager
 from ..types import Risk, SourceKind, ToolCall, ToolResult, ToolSpec
 
@@ -89,18 +88,7 @@ class SkillSource:
     @staticmethod
     async def _kill_tree(process: asyncio.subprocess.Process) -> None:
         """回收整个进程组，避免技能脚本拉起的子进程变成孤儿。"""
-        if process.returncode is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
-        try:
-            await process.wait()
-        except ProcessLookupError:
-            pass
+        await kill_group(process)
 
     async def _run(self, skill: Skill, call: ToolCall) -> ToolResult:
         started = time.perf_counter()
@@ -116,9 +104,7 @@ class SkillSource:
             if skill.runtime == "python"
             else ["/bin/bash", str(entry_path)]
         )
-        env = dict(os.environ)
-        env["SKILL_NAME"] = skill.name
-        env["SKILL_DIR"] = str(skill.directory)
+        env = child_env({"SKILL_NAME": skill.name, "SKILL_DIR": str(skill.directory)})
 
         # 会话级取消优先于源级取消，互不干扰（与脚本通道同口径）。
         cancel_event = call.cancel_event or self.cancel_event
