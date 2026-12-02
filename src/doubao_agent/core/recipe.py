@@ -5,7 +5,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 import re
 
 from .db import connect as connect_db
@@ -66,8 +66,13 @@ class RecipeStore:
             return 0.0
         return 2 * len(a & b) / (len(a) + len(b))
 
-    def find(self, task: str, threshold: float = 0.55) -> dict[str, Any] | None:
-        """找一条没被作废的同款配方；相似度够高才复用，错配宁可不用。"""
+    def find(
+        self,
+        task: str,
+        threshold: float = 0.55,
+        allowed: Callable[[list[dict[str, Any]]], bool] | None = None,
+    ) -> dict[str, Any] | None:
+        """找一条没被作废的同款配方；相似度够高、且步骤被调用方认可才复用。"""
         tokens = self._tokens(task)
         if len(tokens) < 3:
             return None
@@ -81,10 +86,15 @@ class RecipeStore:
             other = self._tokens(row["task"])
             score = self.similarity(tokens, other)
             if score >= threshold and len(tokens & other) >= 6 and score > best_score:
-                best, best_score = dict(row), score
+                try:
+                    parsed = json.loads(row["steps"])
+                except (TypeError, ValueError):
+                    continue
+                if allowed is not None and not allowed(parsed):
+                    continue
+                best, best_score = {**dict(row), "steps": parsed}, score
         if best is None:
             return None
-        best["steps"] = json.loads(best["steps"])
         self.audit_score = best_score
         return best
 

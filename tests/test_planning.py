@@ -122,6 +122,52 @@ def test_validate_plan_catches_bad_scripts_and_tools() -> None:
     assert validate_plan(good, tools) is None
 
 
+def test_agent_refuses_writable_recipe(tmp_path):
+    """含写操作（非 L0）工具的配方不自动重放，必须回落正常流程。"""
+    import asyncio
+
+    from conftest import FakeSource, _registry
+    from doubao_agent.core.agent import Agent
+    from doubao_agent.core.audit import AuditLog
+    from doubao_agent.core.memory import MemoryStore
+    from doubao_agent.core.permissions import PermissionPolicy
+    from doubao_agent.core.recipe import RecipeStore
+    from doubao_agent.core.session import SessionStore
+    from doubao_agent.providers.mock import MockProvider
+
+    calls = []
+
+    class SpyProvider(MockProvider):
+        async def complete(self, messages, tools):  # type: ignore[override]
+            calls.append(1)
+            return await super().complete(messages, tools)
+
+    async def build():
+        registry = await _registry(FakeSource())
+        db = tmp_path / "agent.db"
+        recipes = RecipeStore(db)
+        recipes.save(
+            "看一下磁盘占用，找出最大的目录",
+            [{"tool": "script.run_shell", "arguments": {"command": "du -sh /home"}}],
+        )
+        agent = Agent(
+            registry=registry,
+            provider=SpyProvider(),
+            policy=PermissionPolicy("auto"),
+            sessions=SessionStore(db),
+            audit=AuditLog(tmp_path / "runs"),
+            memory=MemoryStore(db),
+            recipes=recipes,
+            max_steps=2,
+        )
+        return agent, recipes
+
+    agent, recipes = asyncio.run(build())
+    asyncio.run(agent.run("看一下磁盘占用，找出最大的目录"))
+    assert calls, "写操作配方不该被重放，应回落模型"
+    assert recipes.find("看一下磁盘占用，找出最大的目录", allowed=agent._recipe_replayable) is None
+
+
 def test_agent_reuses_recipe_without_model(tmp_path):
     """配方命中时零模型调用直接重放，并记一次复用。"""
     import json
