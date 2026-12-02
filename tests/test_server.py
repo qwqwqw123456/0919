@@ -38,6 +38,16 @@ def test_api_requires_token_when_configured(tmp_path) -> None:
         assert health.status_code == 200
 
 
+def test_health_reports_host_bridge(tmp_path) -> None:
+    """宿主桥是单点：健康检查必须显式报配置、地址与 native 工具数。"""
+    with TestClient(create_app(_config(tmp_path, "s3cret"))) as client:
+        health = client.get("/api/health", headers={"Authorization": "Bearer s3cret"}).json()
+        bridge = health["host_bridge"]
+        assert set(bridge) == {"configured", "url", "fallback", "native_tools", "healthy"}
+        assert isinstance(bridge["native_tools"], int)
+        assert bridge["healthy"] == (bridge["native_tools"] > 0)
+
+
 def test_query_token_rejected(tmp_path) -> None:
     """?token= 已禁用：令牌会落进访问日志与浏览器历史，只允许 header / cookie。"""
     with TestClient(create_app(_config(tmp_path, "s3cret"))) as client:

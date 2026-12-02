@@ -364,6 +364,24 @@ def create_app(config: Config) -> FastAPI:
         finally:
             session.close()
 
+    def _bridge_report(runtime: Any) -> dict[str, Any]:
+        """宿主桥是单点：健康检查必须显式报它的状态，别等能力塌了才发现。
+
+        configured=False 表示压根没配（能力面先天缺一块）；
+        native_tools 掉到 0 表示桥连不上且没有本地兜底 —— 这就是事故信号。
+        """
+        cfg = getattr(runtime.config, "bridge", {}) or {}
+        native = [
+            spec for spec in runtime.registry.list_tools() if getattr(spec, "source", "") == "native"
+        ]
+        return {
+            "configured": bool(cfg.get("enabled") and cfg.get("url")),
+            "url": str(cfg.get("url") or ""),
+            "fallback": bool(cfg.get("fallback", True)),
+            "native_tools": len(native),
+            "healthy": len(native) > 0,
+        }
+
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
         runtime = rt()
@@ -388,6 +406,7 @@ def create_app(config: Config) -> FastAPI:
             "registry": runtime.registry.snapshot(),
             "sources": await runtime.registry.health(),
             "usage": runtime.usage.snapshot(),
+            "host_bridge": _bridge_report(runtime),
             "dangling_sessions": len(dangling),
             "oldest_dangling_sec": dangling[0]["age_sec"] if dangling else 0,
         }
