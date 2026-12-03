@@ -9,6 +9,8 @@ from .core.limits import RateLimiter
 from .sources.base import CapabilitySource
 from .types import Risk, ToolCall, ToolResult, ToolSpec
 from .utils import dumps
+from .core.schema import check as schema_check
+from .core.schema import flatten as schema_flatten
 
 
 class CapabilityRegistry:
@@ -98,6 +100,15 @@ class CapabilityRegistry:
                 ),
             )
         spec = self._specs[key]
+        # 接口是窄的：schema 声明了什么就只接受什么，多传/少传/类型不对一律在入口拦，
+        # 别让各源自己 if 判断，错法各不相同还查不出来。
+        issues = schema_check(spec.input_schema, call.arguments)
+        if issues:
+            return ToolResult(
+                call_id=call.call_id,
+                ok=False,
+                error=f"{key} 参数不合规，按 schema 改一次：\n{schema_flatten(issues)}",
+            )
         cache_key = self._cache_key(key, call.arguments) if self._cacheable(spec) else None
         if cache_key is not None and use_cache:
             hit = self._cache_get(cache_key)

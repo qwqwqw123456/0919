@@ -81,10 +81,19 @@ def check_exit(code: int | None, expect: int = 0) -> dict[str, Any]:
     return _ok("exit", f"退出码 {code}")
 
 
+# URL 里的 /index.html 也是 "/xxx.html"，会被当成待查的本地文件。
+# 实测代价：一次成功的网页任务被自检判成失败，回落重做后模型连空三次。
+_URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s，。；、）】\"'`]+")
+
+
+def strip_urls(text: str) -> str:
+    return _URL_RE.sub(" ", text or "")
+
+
 def paths_in(text: str) -> list[str]:
-    """从执行器文字里捞绝对路径，用于回查磁盘实物。"""
+    """从执行器文字里捞绝对路径，用于回查磁盘实物。URL 不算路径。"""
     seen: list[str] = []
-    for match in _PATH_RE.findall(text or ""):
+    for match in _PATH_RE.findall(strip_urls(text)):
         # 通配符、占位符、变量拼出来的路径都不是实物，不做磁盘判定
         if any(ch in match for ch in "*?{}<>$%~"):
             continue

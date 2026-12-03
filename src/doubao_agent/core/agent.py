@@ -144,7 +144,9 @@ def deliverable_paths(task: str) -> list[str]:
     """
     if not any(word in task for word in _WRITE_INTENT):
         return []
-    paths = _DELIVERABLE_PATH.findall(task)
+    from .verify import strip_urls
+
+    paths = _DELIVERABLE_PATH.findall(strip_urls(task))
     return [p for p in dict.fromkeys(paths) if p]
 
 

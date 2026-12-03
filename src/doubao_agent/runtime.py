@@ -50,6 +50,8 @@ from .sources import (
     VoiceSource,
 )
 from .sources.media import MediaSource
+from .sources.netprobe import NetProbeSource, available as netprobe_available
+from .sources.webrender import WebRenderSource, webrender_ready
 from .sources.mcp import DEFAULT_HOST_MCP_URL, probe_http_mcp
 from .types import Risk
 
@@ -157,6 +159,12 @@ class Runtime:
         )
         registry.add_source(script_source)
         registry.add_source(MediaSource(config.workspace))
+        # 海量网络 IO 走 Go 执行器：Python 只做编排与授权闸，不自己写并发。
+        if netprobe_available():
+            registry.add_source(NetProbeSource())
+        # 浏览器只做兜底：必须执行 JS 或需要页面留证时才走它，主路径仍是 HTTP。
+        if webrender_ready():
+            registry.add_source(WebRenderSource(config.workspace))
 
         # All native capabilities (browser, desktop, notifications, clipboard,
         # media, ...) come from one discovered manifest. No hardcoded list.

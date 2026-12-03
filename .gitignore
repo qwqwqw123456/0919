@@ -30,3 +30,8 @@ __pycache__/
 runs/
 .env.local
 .env
+# Go 执行器编译产物（8MB，按需 go build 重建）
+engine/bin/
+# 浏览器执行器的依赖与现场截图
+browser/node_modules/
+browser/evidence/
