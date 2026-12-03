@@ -82,4 +82,4 @@ a2a_allow:
 - localhost
 - ::1
 policy:
-  preset: turbo
+  preset: balanced

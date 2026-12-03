@@ -320,8 +320,11 @@ class OpenAICompatProvider:
                             if fn.get("arguments"):
                                 slot["arguments"] += fn["arguments"]
             if self.policy is not None:
+                # 流结束但既没内容也没工具调用 = 空响应，属于失败样本：
+                # 记成 ok=True 会把 p50 拉低（实测混进 0.97s 的样本），后面的建议全被带偏
+                ok = bool(content_parts) or bool(calls)
                 self.policy.record(
-                    "model", time.perf_counter() - started, ok=True, first=first_at
+                    "model", time.perf_counter() - started, ok=ok, first=first_at
                 )
         finally:
             if temp is not None:
