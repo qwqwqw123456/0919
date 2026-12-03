@@ -305,7 +305,8 @@ class Runtime:
             max_steps=config.max_steps,
             recipes=recipes,
             record_recipes=config.record_recipes,
-            planner=Planner(provider, skills, usage) if config.planning_enabled else None,
+            planner=Planner(provider, skills, usage, timeout=getattr(config, "model_step_timeout", 90.0))
+            if config.planning_enabled else None,
             usage=cls._run_meter(config),
             total_usage=usage,
             context_limit=config.context_limit,

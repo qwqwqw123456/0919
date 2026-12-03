@@ -49,3 +49,33 @@
 - 症状：Agent 改完策略立刻宣布"已提速"，没有任何前后对比。
 - 根因：`tune` 只返回 diff，没强制复测；提示词里也没有"改完必须同任务复测"的硬要求。
 - 修法：tune 返回明确写"新值从下一次调用起生效，提速要用同一任务复测"；报告里显示 `last_tune`（时间+理由+diff）；判断提速只看同族任务前后耗时和 fails，不看配置值本身。
+
+## probe-with-h-as-death-sentence
+**症状**：58 个已装工具里 21 个被判"探活失败"，实际全都能跑。
+**根因**：用 `-h` 当统一探活参数，并把退出码非 0 当成损坏。argparse 系 `-h` 返回 2，nmap 返回 1，radare2 把 `-h` 当文件名；JVM/大字典类工具 8s 内不退出。
+**规矩**：探活只回答"能不能起"。判死只有两种情况：启动失败（FileNotFound）、静默非零退出。超时归 slow 并放行，提示调大 timeout。
+
+## plan-answer-is-tool-dump
+**症状**：要求"转 PDF"，agent 回了一份 80 项工具箱清单，状态 completed。
+**根因**：`_execute_plan` 的 tools 分支把最后一个工具的输出直接当 answer，且规划路径没接 `_selfcheck`（只有主循环接）。
+**规矩**：规划完成也必须过同一道验收；任何路径的 completed 都要过 selfcheck。
+
+## stale-artifact-passes-verification
+**症状**：清空产物后重跑，验收仍通过——上一轮残留的 PDF 顶替了本次产出。
+**根因**：产物校验只查 exists + size，不查 mtime。
+**规矩**：产物必须"比本次运行新"（mtime >= 启动时刻 - 1s）。旧文件不算本次产出。
+
+## input-path-counted-as-deliverable
+**症状**：`把 A.md 转成 PDF 落到 B.pdf`，A.md 被判成"没落盘的旧产物"，任务误判 incomplete。
+**根因**：`deliverable_paths` 只看"有写意图 + 有路径"，不看路径是输入还是输出。
+**规矩**：优先取输出引导词（保存/写到/落到/生成/导出/转成…）后面的路径；自查与产物校验必须用同一口径（`deliverable_paths`），不能一边用 `paths_in`。
+
+## plan-text-counted-as-answer
+**症状**：模型只回 `[计划] 调用 toolbox.probe`（12 token、0 次工具调用），被判 completed。
+**根因**：`_execute_plan` 往历史写伪 assistant 消息（`[计划] 调用 X`）+ 带 tool_call_id 的 tool 消息，但没有对应 tool_calls，形成非法序列；模型模仿该格式复述一句。
+**规矩**：不往历史写伪工具消息；主循环识别"只有计划文本无 tool_calls"并逼它真调用（限一次）。
+
+## planner-without-timeout
+**症状**：请求 42s 后整个 run failed，`ReadTimeout`，session 里零消息。
+**根因**：只有主循环有 `model_step_timeout`，planner 的 `provider.complete` 裸调，httpx 自己超时后异常冒泡。
+**规矩**：所有模型调用（主循环/规划/修复/核验）都必须有自己的 `asyncio.wait_for` 上限；规划失败返回 None 回落，不崩 run。

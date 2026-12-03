@@ -76,6 +76,23 @@ def _tools() -> tuple[int, dict[str, int]]:
     return len(items), kinds
 
 
+def _toolbox() -> tuple[int, int]:
+    """工具箱登记口径：登记总数与"entry 真在 PATH 里"的可执行数。"""
+    import shutil
+
+    try:
+        import yaml
+
+        data = yaml.safe_load((ROOT / "toolbox.yaml").read_text("utf-8")) or {}
+    except Exception:  # noqa: BLE001 - 目录缺失只报 0，不阻断生成
+        return 0, 0
+    items = [t for t in (data.get("tools") or []) if isinstance(t, dict)]
+    ready = sum(
+        1 for t in items if t.get("status") == "ok" and shutil.which(str(t.get("entry") or ""))
+    )
+    return len(items), ready
+
+
 def _sessions() -> tuple[int, dict[str, int]]:
     db = WORKSPACE / ".agent" / "agent.db"
     if not db.exists():
@@ -116,6 +133,7 @@ def main() -> int:
     tools, kinds = _tools()
     sessions, statuses = _sessions()
     skills, exec_skills = _skills()
+    tb_total, tb_ready = _toolbox()
     branch, head, ahead = _git()
 
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -129,6 +147,7 @@ def main() -> int:
         "| --- | --- |",
         f"| 源码 | {files} 文件 / {lines:,} 行 |",
         f"| 测试 | {tfiles} 文件 / {tlines:,} 行 / **{tests} 条** |",
+        f"| 安全工具箱 | {tb_total} 项登记，其中 {tb_ready} 项入口在 PATH（可用） |",
         f"| 在线工具 | {tools} 个" + (f"（{'、'.join(f'{k} {v}' for k, v in sorted(kinds.items()))}）" if kinds else "（服务未响应）") + " |",
         f"| 会话 | {sessions} 条" + (f"（{'、'.join(f'{k} {v}' for k, v in sorted(statuses.items()))}）" if statuses else "") + " |",
         f"| 技能 | {skills} 个目录，其中 {exec_skills} 个带可执行脚本 |",

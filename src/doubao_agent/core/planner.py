@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import json
 import re
 from dataclasses import dataclass, field
@@ -179,10 +181,14 @@ class Planner:
         provider: ModelProvider,
         skills: SkillManager | None = None,
         usage: UsageMeter | None = None,
+        timeout: float = 0.0,
     ) -> None:
         self.provider = provider
         self.skills = skills
         self.usage = usage or UsageMeter()
+        # 规划调用也必须有自己的硬上限：主循环有 model_step_timeout，规划没有的时候
+        # 端点一挂就是整个 run 抛 ReadTimeout 变 failed，连一条消息都没落（实测 42s 崩）。
+        self.timeout = float(timeout or 0)
 
     @staticmethod
     def _catalog(tools: list[ToolSpec]) -> str:
@@ -215,7 +221,20 @@ class Planner:
         # 最多两轮：第一轮出计划，校验不过就把原因原样回灌，让它只改那一处。
         # 校验放在执行之前，是因为执行的试错成本远高于再问模型一次。
         for attempt in range(2):
-            reply = await self.provider.complete(messages, [])
+            try:
+                if self.timeout:
+                    reply = await asyncio.wait_for(
+                        self.provider.complete(messages, []), self.timeout
+                    )
+                else:
+                    reply = await self.provider.complete(messages, [])
+            except (asyncio.TimeoutError, Exception) as exc:  # noqa: BLE001
+                # 规划失败不拖垮整次运行：返回 None 由调用方回落单循环
+                if isinstance(exc, asyncio.TimeoutError):
+                    self.last_error = f"规划超时（{self.timeout:.0f}s）"
+                else:
+                    self.last_error = f"{type(exc).__name__}: {exc}"
+                return None
             self.usage.record(reply.get("usage"))
             raw = str(reply.get("content") or "")
             plan = parse_plan(raw)

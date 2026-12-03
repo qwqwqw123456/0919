@@ -260,3 +260,38 @@ async def test_script_plan_without_artifact_falls_back_to_real_work(tmp_path) ->
     transcript = SessionStore(db).messages(result["session_id"])
     assert any("没有通过验收" in str(m.get("content") or "") for m in transcript)
     assert any(e["event"] == "plan_retry" for e in events)
+
+
+def test_plan_intent_only_is_not_an_answer():
+    """实测事故：模型只回 `[计划] 调用 toolbox.probe`（12 token、0 次调用）被判 completed。"""
+    from doubao_agent.core.agent import plan_intent_only
+
+    assert plan_intent_only("[计划] 调用 toolbox.probe")
+    assert plan_intent_only("  [计划] 调用 script.run_shell  ")
+    # 真结论不能被误伤
+    assert not plan_intent_only("[stdout] 1024\n\n已生成 /tmp/a.pdf，共 3 页。")
+    assert not plan_intent_only("完成了。" + "这是一份很长的结论说明" * 5)
+    assert not plan_intent_only("")
+
+
+def test_planner_swallows_provider_failure_and_timeout():
+    """规划失败只该回落单循环，不该让整个 run 抛 ReadTimeout 变 failed（实测 42s 崩、零消息）。"""
+    import asyncio
+
+    from doubao_agent.core.planner import Planner
+
+    class Boom:
+        async def complete(self, messages, tools):
+            raise TimeoutError("read timeout")
+
+    p = Planner(Boom(), timeout=1.0)
+    assert asyncio.run(p.plan("随便一个任务", [])) is None
+    assert "超时" in (p.last_error or "")
+
+    class Slow:
+        async def complete(self, messages, tools):
+            await asyncio.sleep(5)
+            return {"content": "{}"}
+
+    p2 = Planner(Slow(), timeout=0.05)
+    assert asyncio.run(p2.plan("慢任务", [])) is None

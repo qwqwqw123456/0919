@@ -131,9 +131,19 @@ def _wrap_tool_output(text: str, nonce: str = "") -> str:
 _WRITE_INTENT = (
     "写", "实现", "创建", "新建", "生成", "保存", "输出", "输出到", "写到", "复制到", "移动到",
     "改写成", "替换成", "补", "加上", "增加", "落成", "重构", "修改", "追加", "导出", "放在",
+    "转成", "转为", "变成", "做成", "合成", "落到", "放到", "存到", "写入", "转",
 )
 _DELIVERABLE_PATH = re.compile(
     r"/[\w./-]+?\.(?:py|sh|md|txt|json|csv|yaml|yml|html|log|sql|toml|ini|conf|png|jpg|jpeg|svg|pdf)"
+)
+# 输出侧引导词：中文语序里"把 A 转成 B 落到 C"，A 是输入、C 才是产出。
+# 只按"有路径 + 有写意图"判定会把输入文件当成产出（实测把 DECISIONS.md 判成没落盘）。
+_OUT_HINT = re.compile(
+    r"(?:保存|写到|写入|输出到|输出|落到|存到|放到|放在|生成|导出|转成|转为|做成|合成|落成|"
+    r"复制到|移动到|放到)\s*(?:到|成|为|在)?\s*[:：]?\s*"
+    r"(/[\w./-]+?\.(?:py|sh|md|txt|json|csv|yaml|yml|html|log|sql|toml|ini|conf|"
+    r"png|jpg|jpeg|svg|pdf|docx|xlsx|pptx))",
+    re.I,
 )
 
 
@@ -146,8 +156,23 @@ def deliverable_paths(task: str) -> list[str]:
         return []
     from .verify import strip_urls
 
-    paths = _DELIVERABLE_PATH.findall(strip_urls(task))
+    text = strip_urls(task)
+    hinted = _OUT_HINT.findall(text)
+    paths = hinted or _DELIVERABLE_PATH.findall(text)
     return [p for p in dict.fromkeys(paths) if p]
+
+
+_PLAN_INTENT = re.compile(r"^\s*\[计划\]\s*调用\s*\w+", re.I)
+
+
+def plan_intent_only(text: str) -> bool:
+    """只写了"我要调 X"的计划、却没有真正的 tool_calls：这是想继续干活，不是结论。
+
+    这条来自实测：一次规划执行后回落主循环，模型模仿历史里的 `[计划] 调用 xxx`
+    格式复述了一句，本轮就被当成 completed 交了出去（12 个 token，0 次工具调用）。
+    """
+    t = (text or "").strip()
+    return bool(t) and len(t) <= 80 and bool(_PLAN_INTENT.match(t))
 
 
 def plan_blocked(outcome: dict[str, Any] | None) -> bool:
@@ -796,12 +821,18 @@ class Agent:
             self._close_dangling_session()
 
     @staticmethod
-    def _missing_deliverable(task: str) -> str:
-        """有写意图的任务，指定的产出文件必须真的存在且非空。"""
+    def _missing_deliverable(task: str, since: float | None = None) -> str:
+        """有写意图的任务，指定的产出文件必须真的存在、非空、且是本次运行产出的。
+
+        加 mtime 是因为踩过：上一轮残留的 PDF 让本轮"产物校验"通过，
+        于是一份工具清单被当成"已转好 PDF"交出去。
+        """
         for raw in deliverable_paths(task):
             path = Path(raw)
             if not path.is_file() or path.stat().st_size <= 0:
                 return raw
+            if since and path.stat().st_mtime < since - 1.0:
+                return f"{raw}（磁盘上是早于本次运行的旧文件，不算本次产出）"
         return ""
 
     def _auto_lesson(self, task: str, status: str, summary: str) -> None:
@@ -883,6 +914,7 @@ class Agent:
         """
         self._denied_tools = set()
         self._started_at = time.monotonic()
+        self._start_wall = time.time()   # 产物新鲜度基准：旧文件不能顶替本次产出
 
         # 毫秒级快路径：确定性指令不经模型，直接执行一条固定命令。
         if not images:
@@ -947,21 +979,24 @@ class Agent:
         answer = str(result.get("answer") or "")
         if not answer or result.get("status") != "completed":
             return result
-        from .verify import paths_in
-
         checks = check_claimed_paths([{"id": "final", "objective": "", "output": answer}])
         # 模型闷头写错地方、不吭声时，这段是唯一能抓到的地方：任务点名的文件必须在盘上
-        for path in paths_in(task):
+        start = getattr(self, "_start_wall", None)
+        # 用统一口径判产出：paths_in 会把"把 A 转成 B"里的输入 A 也算进来
+        for path in deliverable_paths(task):
             target = Path(path).expanduser()
-            if target.suffix and not target.exists():
-                checks.append(
-                    {
-                        "name": f"task_file:{target.name}",
-                        "ok": False,
-                        "detail": f"任务指定路径不存在：{target}",
-                        "hard": True,
-                    }
-                )
+            if not target.suffix:
+                continue
+            if not target.exists():
+                detail = f"任务指定路径不存在：{target}"
+            elif start and target.stat().st_mtime < start - 1.0:
+                # 旧文件不能顶替本次产出：实测上一轮残留的 PDF 让本轮验收误判通过
+                detail = f"任务指定路径是本次运行之前的旧文件：{target}"
+            else:
+                continue
+            checks.append(
+                {"name": f"task_file:{target.name}", "ok": False, "detail": detail, "hard": True}
+            )
         hard = summarize(checks)
         self.audit.append(
             result.get("session_id") or "", "selfcheck",
@@ -1187,7 +1222,13 @@ class Agent:
             )
             if plan is not None:
                 outcome = await self._execute_plan(task, plan, on_event, session_id=session_id)
-                if outcome.get("status") in ("completed", "cancelled"):
+                if outcome.get("status") == "completed":
+                    # 规划路径也必须过同一道验收：否则 toolbox.list 这种"只查了个目录"
+                    # 的输出会被当成结论交出去（实测：要 PDF 却交付了一份工具清单）。
+                    outcome = await self._selfcheck(task, outcome, on_event)
+                    if outcome.get("status") == "completed":
+                        return outcome
+                elif outcome.get("status") == "cancelled":
                     return outcome
                 if plan_blocked(outcome):
                     # 被策略/授权挡住的任务，答案本身就是要给用户的结论（改配置或换目标），
@@ -1384,7 +1425,22 @@ class Agent:
                         "session_id": session_id, "status": "incomplete", "answer": reason,
                         "steps": step, "usage": self.usage.snapshot(),
                     }
-                missing = self._missing_deliverable(task)
+                if plan_intent_only(answer):
+                    self.audit.append(session_id, "plan_intent_answer", step=step, answer=answer[:120])
+                    if not getattr(self, "_plan_nudged", False):
+                        self._plan_nudged = True
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "你只写了计划，没有真的调用工具。现在就调用它把活干完；"
+                                    "如果确实做不了，说明卡在哪一步和需要什么，不要只回一句计划。"
+                                )
+                            }
+                        )
+                        continue
+
+                missing = self._missing_deliverable(task, getattr(self, '_start_wall', None))
                 if missing:
                     # 声称完成但产物根本没落盘（把“检查文件”当成了任务本身），
                     # 这种假完成只有拿文件系统对一遍才拦得住。
@@ -1526,9 +1582,6 @@ class Agent:
                 if is_python
                 else {"command": plan.code, "timeout": 60}
             )
-            self.sessions.append_message(
-                session_id, 0, {"role": "assistant", "content": f"[计划] 调用 {tool}"}
-            )
             await self._emit(on_event, {"type": "tool_start", "tool": tool})
             if self.cancel_event.is_set():
                 result = ToolResult(call_id="plan_1", ok=False, error="cancelled")
@@ -1538,21 +1591,12 @@ class Agent:
                 on_event,
                 {"type": "tool_end", "tool": tool, "ok": result.ok, "error": result.error},
             )
-            self.sessions.append_message(
-                session_id,
-                0,
-                {
-                    "role": "tool",
-                    "tool_call_id": "plan_1",
-                    "content": _wrap_tool_output(result.as_text(), self._nonce),
-                },
-            )
             steps.append({"tool": tool, "arguments": arguments, "ok": result.ok})
             ok = result.ok
             if result.ok:
                 answer = result.content
                 # 退出码 0 只证明脚本没崩，不证明任务做对了：产出必须真的落盘
-                missing = self._missing_deliverable(task)
+                missing = self._missing_deliverable(task, getattr(self, '_start_wall', None))
                 if missing:
                     ok = False
                     answer = f"脚本退出码 0，但要求的产出 {missing} 没有落盘（只检查/只打印状态不算完成）"
@@ -1583,25 +1627,11 @@ class Agent:
                         f"第 {index} 步 {tool} 跳过：上游 {', '.join(missing)} 未成功"
                     )
                     continue
-                self.sessions.append_message(
-                    session_id,
-                    0,
-                    {"role": "assistant", "content": f"[计划] 调用 {tool}"},
-                )
                 await self._emit(on_event, {"type": "tool_start", "tool": tool})
                 result = await self._execute(tool, arguments, f"plan_{index}", session_id, step=index)
                 await self._emit(
                     on_event,
                     {"type": "tool_end", "tool": tool, "ok": result.ok, "error": result.error},
-                )
-                self.sessions.append_message(
-                    session_id,
-                    0,
-                    {
-                        "role": "tool",
-                        "tool_call_id": f"plan_{index}",
-                        "content": _wrap_tool_output(result.as_text(), self._nonce),
-                    },
                 )
                 steps.append({"tool": tool, "arguments": arguments, "ok": result.ok})
                 if not result.ok:

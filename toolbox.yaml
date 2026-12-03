@@ -1,5 +1,6 @@
 version: 1
-note: toolbox catalog：entry 必须能在 PATH 解析；status=ok 才允许 run
+note: toolbox catalog：entry 必须能在 PATH 解析；status=ok 才允许 run。Windows 本机 GUI/EDR 类（x64dbg/pe-sieve/VMP
+  脱壳等）已在 Linux 云主机上移除。
 tools:
 - name: garlic
   category: Android
@@ -123,7 +124,7 @@ tools:
 - name: ffuf
   category: Web
   entry: ffuf
-  desc: 目录/参数模糊测试
+  desc: 目录/参数爆破（字典在 /home/user/wordlists/dirs-common.txt）
   risk: L2
   status: ok
   substitute: null
@@ -183,13 +184,6 @@ tools:
   risk: L0
   status: ok
   substitute: null
-- name: detect-it-easy
-  category: Native
-  entry: null
-  desc: 查壳/编译器识别
-  risk: L0
-  status: unavailable
-  substitute: packer-detect
 - name: UPX
   category: Native
   entry: upx
@@ -274,41 +268,6 @@ tools:
   risk: L1
   status: ok
   substitute: null
-- name: VMPStaticUnpacker
-  category: Windows
-  entry: null
-  desc: VMP 静态脱壳
-  risk: L2
-  status: unavailable
-  substitute: null
-- name: x64dbg
-  category: Windows
-  entry: null
-  desc: 用户态调试器
-  risk: L1
-  status: unavailable
-  substitute: rizin
-- name: x64dbg-mcp
-  category: Windows
-  entry: null
-  desc: 调试器的 MCP 接口
-  risk: L1
-  status: unavailable
-  substitute: rzpipe
-- name: HashDump-BypassEDR
-  category: Windows
-  entry: null
-  desc: Windows 凭据导出+绕 EDR
-  risk: L2
-  status: unavailable
-  substitute: secretsdump.py
-- name: WeakPassDetect
-  category: 协议
-  entry: null
-  desc: 弱口令检测
-  risk: L2
-  status: unavailable
-  substitute: nxc/hydra
 - name: pe-inspector
   category: 恶意样本
   entry: pe-inspector
@@ -330,20 +289,6 @@ tools:
   risk: L0
   status: ok
   substitute: null
-- name: pe-sieve
-  category: 恶意样本
-  entry: null
-  desc: 进程注入检测
-  risk: L0
-  status: unavailable
-  substitute: mem-scan
-- name: hollows-hunter
-  category: 恶意样本
-  entry: null
-  desc: 进程镂空扫描
-  risk: L0
-  status: unavailable
-  substitute: mem-scan
 - name: garak
   category: AI
   entry: garak
@@ -390,6 +335,246 @@ tools:
   category: 替代
   entry: mem-scan
   desc: 进程内存异常映射扫描（替代 pe-sieve/hollows-hunter）
+  risk: L0
+  status: ok
+  substitute: null
+- name: wafw00f
+  category: Web
+  entry: wafw00f
+  desc: WAF 指纹识别（有授权才打目标）
+  risk: L2
+  status: ok
+  substitute: null
+- name: httpx2
+  category: Web
+  entry: httpx2
+  desc: HTTP 批量探测：状态/标题/指纹/技术栈
+  risk: L2
+  status: ok
+  substitute: null
+- name: httpie
+  category: 通用
+  entry: httpie
+  desc: 人读友好的 HTTP 客户端（http/https 命令）
+  risk: L0
+  status: ok
+  substitute: null
+- name: websocat
+  category: 协议
+  entry: websocat
+  desc: WebSocket 收发与管道
+  risk: L1
+  status: ok
+  substitute: null
+- name: hydra
+  category: 协议
+  entry: hydra
+  desc: 在线口令猜测（必须授权目标 + 字典）
+  risk: L2
+  status: ok
+  substitute: null
+- name: scapy
+  category: 协议
+  entry: scapy
+  desc: 报文构造/嗅探（Python 交互，需 -c 传脚本）
+  risk: L1
+  status: ok
+  substitute: null
+- name: bloodhound-ce-python
+  category: Windows
+  entry: bloodhound-ce-python
+  desc: AD 关系图数据采集（需域内凭据）
+  risk: L1
+  status: ok
+  substitute: null
+- name: certihound
+  category: Windows
+  entry: certihound
+  desc: AD 证书模板与 PKI 风险分析
+  risk: L1
+  status: ok
+  substitute: null
+- name: msldap
+  category: Windows
+  entry: msldap
+  desc: LDAP 客户端：AS-REP/Kerberoast/域信息
+  risk: L0
+  status: ok
+  substitute: null
+- name: ldapdomaindump
+  category: Windows
+  entry: ldapdomaindump
+  desc: LDAP 域信息导出（用户/组/策略）
+  risk: L0
+  status: ok
+  substitute: null
+- name: minikerberos
+  category: Windows
+  entry: minikerberos-kerberoast
+  desc: Kerberos 票据工具集（getTGT/kerberoast/ccache）
+  risk: L0
+  status: ok
+  substitute: null
+- name: dploot
+  category: Windows
+  entry: dploot
+  desc: Windows 凭据批量收集（DPAPI/LSA/证书）
+  risk: L1
+  status: ok
+  substitute: null
+- name: lsassy
+  category: Windows
+  entry: lsassy
+  desc: 远程 LSASS 凭据读取（需有效凭据）
+  risk: L1
+  status: ok
+  substitute: null
+- name: pypykatz
+  category: Windows
+  entry: pypykatz
+  desc: 离线解析 LSASS/minidump 取凭据
+  risk: L0
+  status: ok
+  substitute: null
+- name: checksec
+  category: Native
+  entry: checksec
+  desc: ELF/PE 保护机制检查（NX/Canary/RELRO）
+  risk: L0
+  status: ok
+  substitute: null
+- name: rz-bin
+  category: Native
+  entry: rz-bin
+  desc: 二进制信息/符号/字符串/导入表
+  risk: L0
+  status: ok
+  substitute: null
+- name: joern-parse
+  category: 代码
+  entry: joern-parse
+  desc: 代码属性图（CPG）构建，供污点分析
+  risk: L1
+  status: ok
+  substitute: null
+- name: libsast
+  category: 代码
+  entry: libsast
+  desc: 多语言规则化静态扫描（含 secrets 检测）
+  risk: L0
+  status: ok
+  substitute: null
+- name: mraptor
+  category: 恶意样本
+  entry: mraptor
+  desc: Office 宏病毒启发式检测
+  risk: L0
+  status: ok
+  substitute: null
+- name: pymupdf
+  category: 文档
+  entry: pymupdf
+  desc: PDF 解析、文本/图片抽取、页面渲染
+  risk: L0
+  status: ok
+  substitute: null
+- name: pytesseract
+  category: 文档
+  entry: pytesseract
+  desc: 图片 OCR（tesseract 封装）
+  risk: L0
+  status: ok
+  substitute: null
+  probe:
+  - --version
+- name: weasyprint
+  category: 文档
+  entry: weasyprint
+  desc: HTML/CSS → PDF（排版还原好）
+  risk: L1
+  status: ok
+  substitute: null
+  probe:
+  - --version
+- name: pandoc
+  category: 文档
+  entry: pandoc
+  desc: 文档格式互转（md/docx/html/tex）
+  risk: L0
+  status: ok
+  substitute: null
+  probe:
+  - --version
+- name: libreoffice
+  category: 文档
+  entry: libreoffice
+  desc: Office 无头转换与打印（soffice）
+  risk: L1
+  status: ok
+  substitute: null
+  probe:
+  - --version
+- name: xhtml2pdf
+  category: 文档
+  entry: xhtml2pdf
+  desc: 轻量 HTML → PDF
+  risk: L1
+  status: ok
+  substitute: null
+  probe:
+  - --version
+- name: trafilatura
+  category: 抓取
+  entry: trafilatura
+  desc: 网页正文抽取（去广告/导航）
+  risk: L0
+  status: ok
+  substitute: null
+  probe:
+  - --version
+- name: gallery-dl
+  category: 抓取
+  entry: gallery-dl
+  desc: 图站批量下载（需授权/自有地址）
+  risk: L2
+  status: ok
+  substitute: null
+  probe:
+  - --version
+- name: yt-dlp
+  category: 抓取
+  entry: yt-dlp
+  desc: 视频站点下载（需合规授权）
+  risk: L2
+  status: ok
+  substitute: null
+  probe:
+  - --version
+- name: ffmpeg
+  category: 媒体
+  entry: ffmpeg
+  desc: 音视频转码/抽帧/截图/压制
+  risk: L1
+  status: ok
+  substitute: null
+- name: sqlite-utils
+  category: 通用
+  entry: sqlite-utils
+  desc: SQLite 读写/查询/导入导出
+  risk: L1
+  status: ok
+  substitute: null
+- name: gh
+  category: 通用
+  entry: gh
+  desc: GitHub CLI：仓库/PR/Issue/Actions
+  risk: L1
+  status: ok
+  substitute: null
+- name: rg
+  category: 通用
+  entry: rg
+  desc: ripgrep 快速全文检索
   risk: L0
   status: ok
   substitute: null

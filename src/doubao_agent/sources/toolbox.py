@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import shutil
 from pathlib import Path
@@ -254,8 +255,8 @@ class ToolboxSource:
             argv = [entry]
             raw_args = args.get("args")
             if call.name == "probe" and not raw_args:
-                argv += ["--version"] if item["name"] in PROBE_VERSION else ["-h"]
-            elif isinstance(raw_args, list):
+                return await self._probe(entry, item, call)
+            if isinstance(raw_args, list):
                 argv += [str(a) for a in raw_args]
             elif raw_args is not None:
                 return ToolResult(call_id=call.call_id, ok=False, error="args 必须是字符串列表")
@@ -298,12 +299,61 @@ class ToolboxSource:
 
         return ToolResult(call_id=call.call_id, ok=False, error=f"unknown toolbox action: {call.name}")
 
+    async def _probe(self, entry: str, item: dict[str, Any], call: ToolCall) -> ToolResult:
+        """探活只回答"现在能不能起"，不拿退出码当生死。
+
+        三次踩坑都记在这：`-h` 对 argparse 系返回 2、javar2 系把 `-h` 当文件名、
+        慢启动（JVM/模型加载/大字典初始化）超过 8s 是常态。任何一条都不等于损坏，
+        所以只有"启动失败"和"静默非零退出"才判死，超时归为 slow 并放行告诉调用方加 timeout。
+        """
+        declared = item.get("probe")
+        extra = list(declared) if isinstance(declared, list) else ["-h"]
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": os.path.expanduser("~"), "LANG": "C.UTF-8"}
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                entry, *extra, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT, env=env,
+            )
+        except FileNotFoundError as exc:
+            return ToolResult(call_id=call.call_id, ok=False, error=f"启动失败：{exc}")
+
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), _PROBE_TIMEOUT)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError, asyncio.CancelledError):
+                proc.kill()
+                await proc.wait()
+            return ToolResult(
+                call_id=call.call_id, ok=True,
+                content=(
+                    f"{item['name']} 启动超过 {_PROBE_TIMEOUT:.0f}s 未退出：属于慢启动或需要交互终端，"
+                    "不是损坏。直接 toolbox.run 加真实参数并调大 timeout 即可。"
+                ),
+                meta={"argv": [entry, *extra], "slow": True},
+            )
+
+        text = (out or b"").decode("utf-8", "replace").strip()
+        if proc.returncode == 0 or text:
+            return ToolResult(
+                call_id=call.call_id, ok=True,
+                content=text[:MAX_OUTPUT] or f"{item['name']} 无输出但正常退出（{extra}）",
+                meta={"argv": [entry, *extra], "exit": proc.returncode},
+            )
+        return ToolResult(
+            call_id=call.call_id, ok=False,
+            error=f"{item['name']} 探活失败（退出码 {proc.returncode}，无输出）：入口存在但启动即退，需重装或修正登记",
+        )
+
     async def health(self) -> tuple[bool, str]:
         if self._load_error:
             return False, self._load_error
         ok = sum(1 for v in self._tools.values() if v["status"] == "ok")
         return True, f"catalog {len(self._tools)} 项，可直接执行 {ok} 项"
 
+
+# 探活序列：从最不会挂起的开始试，任一有反应即算可用
+_PROBE_SEQS: list[list[str]] = [["-h"]]
+_PROBE_TIMEOUT = 10.0
 
 PROBE_VERSION = {
     "jadx", "apktool", "androguard", "objection", "APKiD", "fernflower", "frida", "Scrapling",

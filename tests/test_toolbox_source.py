@@ -120,3 +120,37 @@ def test_entry_alias_resolves(tmp_path: Path) -> None:
     ]))
     res = _call(src, "run", name="echo", args=["via-entry"])
     assert res.ok and "via-entry" in res.content
+
+
+def test_probe_accepts_nonzero_exit_but_with_output(tmp_path: Path) -> None:
+    """argparse 系工具 `-h` 退出码是 2，旧判据把它们全判成损坏。"""
+    src = ToolboxSource(_catalog(tmp_path, [
+        {"name": "sh", "category": "通用", "entry": "sh", "desc": "shell", "risk": "L0",
+         "status": "ok", "probe": ["-c", "echo ready; exit 3"]},
+    ]))
+    res = _call(src, "probe", name="sh")
+    assert res.ok and "ready" in res.content
+
+
+def test_probe_fails_only_when_silent_and_nonzero(tmp_path: Path) -> None:
+    src = ToolboxSource(_catalog(tmp_path, [
+        {"name": "sh", "category": "通用", "entry": "sh", "desc": "shell", "risk": "L0",
+         "status": "ok", "probe": ["-c", "exit 7"]},
+    ]))
+    res = _call(src, "probe", name="sh")
+    assert not res.ok and "探活失败" in res.error
+
+
+def test_catalog_every_ok_entry_resolvable() -> None:
+    """登记与实物必须一致：说 ok 的，entry 就必须在 PATH 里。"""
+    import shutil
+
+    root = Path(__file__).resolve().parents[1]
+    data = yaml.safe_load((root / "toolbox.yaml").read_text("utf-8"))
+    missing = [
+        f"{t['name']}->{t.get('entry')}"
+        for t in data["tools"]
+        if t.get("status") == "ok" and not shutil.which(str(t.get("entry") or ""))
+    ]
+    assert not missing, f"catalog 登记了但 PATH 里没有：{missing}"
+    assert data.get("version") == 1
