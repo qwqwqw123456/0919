@@ -124,6 +124,23 @@ def _wrap_tool_output(text: str, nonce: str = "") -> str:
     return f"<<UNTRUSTED:{nonce}>>\n{body}\n<<END:{nonce}>>"
 
 
+_WRITE_INTENT = ("写", "创建", "新建", "生成", "保存", "输出到", "写到", "复制到", "移动到", "改写成", "替换成")
+_DELIVERABLE_PATH = re.compile(
+    r"/[\w./-]+?\.(?:py|sh|md|txt|json|csv|yaml|yml|html|log|sql|toml|ini|conf|png|jpg|jpeg|svg|pdf)"
+)
+
+
+def deliverable_paths(task: str) -> list[str]:
+    """任务里被明确要求写出来的产物路径。
+
+    只有出现写意图的句子里的路径才算数：读文件、解释代码这类任务不该被追着要产出。
+    """
+    if not any(word in task for word in _WRITE_INTENT):
+        return []
+    paths = _DELIVERABLE_PATH.findall(task)
+    return [p for p in dict.fromkeys(paths) if p]
+
+
 def _marker_only(text: str) -> bool:
     """回答是否只剩不可信边界标记（实测模型偶发只回 <<UNTRUSTED:xx>>，等于零信息）。"""
     stripped = _MARK_RE.sub("", text or "").strip()
@@ -724,6 +741,7 @@ class Agent:
         # 每次 run 清空上一轮的降级残留，避免拿旧状态标注新答复。
         self.last_degraded = None
         self._run_degraded = None
+        self._deliverable_nudged = False
         status = "failed"
         summary = ""
         suspended = False
@@ -758,6 +776,15 @@ class Agent:
             if status in ("failed", "incomplete"):
                 self._auto_lesson(task, status, summary)
             self._close_dangling_session()
+
+    @staticmethod
+    def _missing_deliverable(task: str) -> str:
+        """有写意图的任务，指定的产出文件必须真的存在且非空。"""
+        for raw in deliverable_paths(task):
+            path = Path(raw)
+            if not path.is_file() or path.stat().st_size <= 0:
+                return raw
+        return ""
 
     def _auto_lesson(self, task: str, status: str, summary: str) -> None:
         """失败自动入账：只记"能落到动作"的一句话，同类原因不重复记。
@@ -1304,6 +1331,31 @@ class Agent:
                         )
                         continue
                     reason = "模型连续无输出，任务未完成"
+                    self.sessions.finish(session_id, reason, "incomplete")
+                    return {
+                        "session_id": session_id, "status": "incomplete", "answer": reason,
+                        "steps": step, "usage": self.usage.snapshot(),
+                    }
+                missing = self._missing_deliverable(task)
+                if missing:
+                    # 声称完成但产物根本没落盘（把“检查文件”当成了任务本身），
+                    # 这种假完成只有拿文件系统对一遍才拦得住。
+                    self.audit.append(
+                        session_id, "deliverable_missing", step=step, path=missing, answer=answer
+                    )
+                    if not self._deliverable_nudged:
+                        self._deliverable_nudged = True
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    f"任务要求的产出 `{missing}` 现在既不存在也没写入成功。"
+                                    "别把检查、列目录当完成，把内容真正写进那个路径再来结论。"
+                                ),
+                            }
+                        )
+                        continue
+                    reason = f"声称完成，但产出没有落盘：{missing}"
                     self.sessions.finish(session_id, reason, "incomplete")
                     return {
                         "session_id": session_id, "status": "incomplete", "answer": reason,
