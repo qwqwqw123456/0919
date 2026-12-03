@@ -124,7 +124,10 @@ def _wrap_tool_output(text: str, nonce: str = "") -> str:
     return f"<<UNTRUSTED:{nonce}>>\n{body}\n<<END:{nonce}>>"
 
 
-_WRITE_INTENT = ("写", "创建", "新建", "生成", "保存", "输出到", "写到", "复制到", "移动到", "改写成", "替换成")
+_WRITE_INTENT = (
+    "写", "实现", "创建", "新建", "生成", "保存", "输出", "输出到", "写到", "复制到", "移动到",
+    "改写成", "替换成", "补", "加上", "增加", "落成", "重构", "修改", "追加", "导出", "放在",
+)
 _DELIVERABLE_PATH = re.compile(
     r"/[\w./-]+?\.(?:py|sh|md|txt|json|csv|yaml|yml|html|log|sql|toml|ini|conf|png|jpg|jpeg|svg|pdf)"
 )

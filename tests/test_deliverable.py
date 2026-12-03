@@ -10,3 +10,9 @@ def test_paths_only_when_write_intended():
 def test_paths_dedup_and_multiple():
     task = "写 /home/user/a.py 和 /home/user/b.md，都保存一下"
     assert deliverable_paths(task) == ["/home/user/a.py", "/home/user/b.md"]
+
+
+def test_paths_cover_implement_wording():
+    assert deliverable_paths("在 /home/user/b/x.py 实现一个函数") == ["/home/user/b/x.py"]
+    assert deliverable_paths("把 /home/user/b/y.py 重构一下") == ["/home/user/b/y.py"]
+    assert deliverable_paths("删掉 /tmp/zzz") == []
