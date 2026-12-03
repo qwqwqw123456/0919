@@ -152,7 +152,9 @@ class Policy:
         self._net, self._model = replace(DEFAULT["net"]), replace(DEFAULT["model"])
         self._preset = ""
         self._latencies: dict[str, list[float]] = {"net": [], "model": []}
+        self._firsts: dict[str, list[float]] = {"net": [], "model": []}
         self._fails: dict[str, int] = {"net": 0, "model": 0}
+        self._last_tune: dict[str, Any] | None = None
         for key, val in asdict(self._net).items():
             self._sources[f"net.{key}"] = "default"
         for key, val in asdict(self._model).items():
@@ -342,6 +344,15 @@ class Policy:
         except OSError:
             self._mtime = -1.0
 
+    def note_tune(self, reason: str, diff: dict[str, Any]) -> None:
+        """记一笔「谁在什么时候改了什么、为什么」：报告里要能看到这次改动的来由。"""
+        with self._lock:
+            self._last_tune = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "reason": reason, "diff": diff}
+
+    def last_tune(self) -> dict[str, Any] | None:
+        with self._lock:
+            return dict(self._last_tune) if self._last_tune else None
+
     def check_consistency(self) -> list[str]:
         """整体自查：单项都合法，组合起来会不会自相矛盾。返回问题列表，空=通过。"""
         with self._lock:
@@ -360,25 +371,45 @@ class Policy:
             return issues
 
     # ---------- 观测与建议 ----------
-    def record(self, fam: str, latency: float, ok: bool = True) -> None:
+    def record(self, fam: str, latency: float, ok: bool = True, first: float | None = None) -> None:
+        """记一次真实耗时。first 是首包耗时：判 first_byte 只能用这个，不能用总时长。"""
         with self._lock:
             bucket = self._latencies.setdefault(fam, [])
             bucket.append(max(0.0, float(latency)))
             del bucket[:-200]
+            if first is not None:
+                fb = self._firsts.setdefault(fam, [])
+                fb.append(max(0.0, float(first)))
+                del fb[:-200]
             if not ok:
                 self._fails[fam] = self._fails.get(fam, 0) + 1
+
+    @staticmethod
+    def _pct(sorted_vals: list[float], q: float) -> float:
+        """百分位取整要在 [0, n-1] 内，否则 n=2 时 p90 会取到最小值（比 p50 还小）。"""
+        if not sorted_vals:
+            return 0.0
+        idx = int(round(q * (len(sorted_vals) - 1)))
+        return sorted_vals[max(0, min(len(sorted_vals) - 1, idx))]
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
             out = {}
             for fam, vals in self._latencies.items():
+                firsts = sorted(self._firsts.get(fam, []))
                 if not vals:
-                    out[fam] = {"n": 0, "p50": None, "p90": None, "fails": self._fails.get(fam, 0)}
+                    out[fam] = {"n": 0, "p50": None, "p90": None, "fails": self._fails.get(fam, 0),
+                                "first_n": len(firsts),
+                                "first_p50": round(self._pct(firsts, 0.5), 3) if firsts else None,
+                                "first_p90": round(self._pct(firsts, 0.9), 3) if firsts else None}
                     continue
                 s = sorted(vals)
-                out[fam] = {"n": len(s), "p50": round(s[len(s) // 2], 3),
-                            "p90": round(s[int(len(s) * 0.9) - 1], 3),
-                            "max": round(s[-1], 3), "fails": self._fails.get(fam, 0)}
+                out[fam] = {"n": len(s), "p50": round(self._pct(s, 0.5), 3),
+                            "p90": round(self._pct(s, 0.9), 3),
+                            "max": round(s[-1], 3), "fails": self._fails.get(fam, 0),
+                            "first_n": len(firsts),
+                            "first_p50": round(self._pct(firsts, 0.5), 3) if firsts else None,
+                            "first_p90": round(self._pct(firsts, 0.9), 3) if firsts else None}
             return out
 
     def suggest(self) -> list[dict[str, Any]]:
@@ -386,15 +417,19 @@ class Policy:
         st = self.stats()
         tips = []
         m = st.get("model", {})
-        if m.get("p50"):
-            p50 = m["p50"]
+        # 首字节阈值只能用首包样本推：总时长 p50 常常是"生成完"的时间，拿它压 first_byte 必误杀
+        fp = m.get("first_p90")
+        if fp:
             cur = self.model.first_byte
-            if cur > max(2.0, p50 * 3):
-                tips.append({"key": "model.first_byte", "to": round(max(2.0, p50 * 2), 1),
-                             "why": f"p50 {p50}s，首字节上限 {cur}s 过于保守"})
-            if m.get("p90") and self.model.timeout > max(10.0, m["p90"] * 6):
-                tips.append({"key": "model.timeout", "to": round(max(10.0, m["p90"] * 4), 1),
-                             "why": f"p90 {m['p90']}s，整体超时 {self.model.timeout}s 可收紧"})
+            if cur > max(3.0, fp * 2):
+                tips.append({"key": "model.first_byte", "to": round(max(3.0, fp * 1.6), 1),
+                             "why": f"首包 p90 {fp}s，阈值 {cur}s 过于保守"})
+            elif cur < fp * 1.2:
+                tips.append({"key": "model.first_byte", "to": round(fp * 1.5, 1),
+                             "why": f"首包 p90 {fp}s，阈值 {cur}s 贴着实测，异常时会误杀"})
+        if m.get("p90") and self.model.timeout > max(10.0, m["p90"] * 6):
+            tips.append({"key": "model.timeout", "to": round(max(10.0, m["p90"] * 4), 1),
+                         "why": f"整体 p90 {m['p90']}s，超时 {self.model.timeout}s 可收紧"})
         n = st.get("net", {})
         if n.get("fails") and self.net.backoff_base > 0.5:
             tips.append({"key": "net.backoff_base", "to": 0.2, "why": "失败多且退避过长，先降 base 再观察"})

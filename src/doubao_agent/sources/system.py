@@ -529,7 +529,8 @@ class SystemSource:
         lines = [
             f"preset={snap.get('preset') or '（未设）'} version={snap.get('version')}",
             "实测：" + "；".join(
-                f"{fam} n={v['n']} p50={v['p50']} p90={v['p90']} 失败={v['fails']}"
+                (f"{fam} n={v['n']} 总时长 p50={v['p50']} p90={v['p90']} 失败={v['fails']}"
+                 f"｜首包 n={v.get('first_n', 0)} p50={v.get('first_p50')} p90={v.get('first_p90')}")
                 for fam, v in stats.items()
             ),
             "",
@@ -539,6 +540,10 @@ class SystemSource:
             bounds = BOUNDS.get(r["key"])
             limit = f"  范围 {bounds[0]}~{bounds[1]}" if bounds else ""
             lines.append(f"{r['key']} = {r['value']}  ({r['source']}){limit}")
+        tune = perf.last_tune()
+        if tune:
+            lines.append("")
+            lines.append(f"[最近一次改动] {tune['at']} {tune['reason'][:120]}")
         lines.append("")
         lines.append("[可选 preset] " + ", ".join(sorted(PRESETS)))
         if tips:
@@ -610,6 +615,8 @@ class SystemSource:
             for k in after
             if before.get(k) != after.get(k)
         }
+        if diff:
+            perf.note_tune(reason, {k: {"from": v[0], "to": v[1]} for k, v in diff.items()})
         if not diff:
             return ToolResult(
                 call_id="tune", ok=True, content="值没变化（可能已经是目标值）",

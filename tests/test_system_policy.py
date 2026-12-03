@@ -94,3 +94,15 @@ def test_preset_survives_persist(tmp_path) -> None:
     assert saved["policy"]["preset"] == "turbo"
     assert saved["workspace"] == "/tmp/x"     # 其余配置不许被写坏
     assert Policy(cfg).model.first_byte == 8.0
+
+
+def test_stats_splits_total_and_first_byte() -> None:
+    """首包与总时长必须分开：拿总时长去压 first_byte 会误杀。"""
+    perf = Policy(None)
+    for _ in range(2):
+        perf.record("model", 30.0, ok=True, first=3.0)
+    st = perf.stats()["model"]
+    assert st["p50"] == 30.0 and st["first_p50"] == 3.0
+    assert st["p90"] >= st["p50"]        # 小样本下 p90 不能反过来小于 p50
+    tip = [t for t in perf.suggest() if t["key"] == "model.first_byte"]
+    assert tip and tip[0]["to"] < perf.model.first_byte

@@ -95,11 +95,16 @@ def test_backoff_is_exponential_and_capped():
 def test_suggest_from_observed_latency():
     perf = Policy(None, environ={})
     for _ in range(10):
-        perf.record("model", 1.0, ok=True)
+        perf.record("model", 1.0, ok=True, first=0.2)
     tips = {t["key"] for t in perf.suggest()}
     assert "model.first_byte" in tips and "model.timeout" in tips
     st = perf.stats()["model"]
     assert st["n"] == 10 and st["p50"] == 1.0
+    # 没有首包样本就不许建议收紧 first_byte——拿总时长猜必误杀
+    bare = Policy(None, environ={})
+    for _ in range(10):
+        bare.record("model", 1.0, ok=True)
+    assert "model.first_byte" not in {t["key"] for t in bare.suggest()}
 
 
 # ---------------- 真吃策略：Provider 重试 ----------------

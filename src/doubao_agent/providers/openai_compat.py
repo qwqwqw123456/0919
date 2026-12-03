@@ -172,7 +172,8 @@ class OpenAICompatProvider:
                     raise err
                 body = response.json()
                 if self.policy is not None:
-                    self.policy.record("model", time.perf_counter() - started, ok=True)
+                    elapsed = time.perf_counter() - started
+                    self.policy.record("model", elapsed, ok=True, first=elapsed)
                 break
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 last = exc
@@ -248,6 +249,7 @@ class OpenAICompatProvider:
         content_parts: list[str] = []
         calls: dict[int, dict[str, Any]] = {}
         usage: dict[str, Any] | None = None
+        first_at: float | None = None
         try:
             async with _model_lock():
                 kwargs: dict[str, Any] = {"json": payload}
@@ -296,6 +298,8 @@ class OpenAICompatProvider:
                         delta = choices[0].get("delta") or {}
                         text = delta.get("content")
                         if text:
+                            if not seen_first:
+                                first_at = time.perf_counter() - started
                             seen_first = True
                             content_parts.append(text)
                             if on_delta is not None:
@@ -303,6 +307,8 @@ class OpenAICompatProvider:
                                 if inspect.isawaitable(result):
                                     await result
                         for part in delta.get("tool_calls") or []:
+                            if not seen_first:
+                                first_at = time.perf_counter() - started
                             seen_first = True
                             idx = int(part.get("index") or 0)
                             slot = calls.setdefault(idx, {"id": "", "name": "", "arguments": ""})
@@ -314,7 +320,9 @@ class OpenAICompatProvider:
                             if fn.get("arguments"):
                                 slot["arguments"] += fn["arguments"]
             if self.policy is not None:
-                self.policy.record("model", time.perf_counter() - started, ok=True)
+                self.policy.record(
+                    "model", time.perf_counter() - started, ok=True, first=first_at
+                )
         finally:
             if temp is not None:
                 await temp.aclose()
