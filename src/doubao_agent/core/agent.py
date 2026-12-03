@@ -1171,7 +1171,28 @@ class Agent:
                 task, self.registry.list_tools(), self._memory_context_text(task)
             )
             if plan is not None:
-                return await self._execute_plan(task, plan, on_event, session_id=session_id)
+                outcome = await self._execute_plan(task, plan, on_event, session_id=session_id)
+                if outcome.get("status") in ("completed", "cancelled"):
+                    return outcome
+                # 规划模式只当快路径：没通过验收就带着失败证据回落主循环重做，
+                # 不允许"脚本跑完就算交付"——编译器/运行时兜住的只是语法和不崩。
+                planned_session = outcome.get("session_id") or session_id
+                if planned_session:
+                    self.sessions.append_message(
+                        planned_session,
+                        0,
+                        {
+                            "role": "user",
+                            "content": (
+                                f"上一轮执行没有通过验收：{str(outcome.get('answer') or '')[:400]}\n"
+                                "继续把任务真正做完：产物必须真的写进目标路径，"
+                                "不要再用检查文件状态、打印结果来回答。"
+                            ),
+                        },
+                    )
+                session_id = planned_session
+                existing = self.sessions.get(session_id) if session_id else None
+                history = self.sessions.messages(session_id) if session_id else []
         if existing is None:
             session_id = self.sessions.create(task)
             history = []
@@ -1503,7 +1524,19 @@ class Agent:
             )
             steps.append({"tool": tool, "arguments": arguments, "ok": result.ok})
             ok = result.ok
-            answer = result.content if result.ok else f"脚本执行失败：{result.error}"
+            if result.ok:
+                answer = result.content
+                # 退出码 0 只证明脚本没崩，不证明任务做对了：产出必须真的落盘
+                missing = self._missing_deliverable(task)
+                if missing:
+                    ok = False
+                    answer = f"脚本退出码 0，但要求的产出 {missing} 没有落盘（只检查/只打印状态不算完成）"
+                    self.audit.append(
+                        session_id, "deliverable_missing", step=1, path=missing,
+                        answer=(result.content or "")[:500], planned=True,
+                    )
+            else:
+                answer = f"脚本执行失败：{result.error}"
         else:
             answers: list[str] = []
             done: dict[str, bool] = {}

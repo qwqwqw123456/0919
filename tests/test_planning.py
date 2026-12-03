@@ -207,3 +207,55 @@ def test_agent_reuses_recipe_without_model(tmp_path):
     result = asyncio.run(agent.run("看一下磁盘占用，找出最大的目录"))
     assert result["status"] == "completed"
     assert recipes.find("看一下磁盘占用，找出最大的目录")["uses"] >= 1
+
+
+async def test_script_plan_without_artifact_falls_back_to_real_work(tmp_path) -> None:
+    """规划给的是"只检查文件存在"的脚本：退出码 0 不算完成，必须回落主循环把产物真写出来。"""
+    from doubao_agent.core.planner import Planner
+    from doubao_agent.sources.script import ScriptSource
+
+    target = tmp_path / "out.py"
+    registry = CapabilityRegistry()
+    registry.add_source(ScriptSource(tmp_path))
+    await registry.refresh()
+
+    plan_json = json.dumps(
+        {
+            "mode": "script",
+            "language": "python",
+            "code": f"import os\nprint('exists:', os.path.exists({str(target)!r}))",
+        }
+    )
+    write_code = f"open({str(target)!r}, 'w').write('def f():\\n    return 1\\n')"
+    provider = MockProvider(
+        script=[
+            {"content": plan_json, "tool_calls": []},
+            {
+                "content": None,
+                "tool_calls": [
+                    {"id": "c1", "name": "script.run_python", "arguments": {"code": write_code}}
+                ],
+            },
+            {"content": "已写入", "tool_calls": []},
+        ]
+    )
+    db = tmp_path / "agent.db"
+    agent = Agent(
+        registry=registry,
+        provider=provider,
+        policy=PermissionPolicy("auto"),
+        sessions=SessionStore(db),
+        audit=AuditLog(tmp_path / "runs"),
+        memory=MemoryStore(db),
+        max_steps=6,
+        planner=Planner(provider),
+    )
+
+    result = await agent.run(f"在 {target} 写一个函数 f() 返回 1，并保存起来")
+    assert result["status"] == "completed"
+    assert target.is_file() and target.stat().st_size > 0
+    # 规划被判"没落盘"，失败证据回灌主循环，而不是当结论交出去
+    events = AuditLog(tmp_path / "runs").read(result["session_id"])
+    assert any(e["event"] == "deliverable_missing" for e in events)
+    transcript = SessionStore(db).messages(result["session_id"])
+    assert any("没有通过验收" in str(m.get("content") or "") for m in transcript)
