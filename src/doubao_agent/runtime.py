@@ -49,6 +49,7 @@ from .sources import (
     ToolboxSource,
     VoiceSource,
 )
+from .sources.media import MediaSource
 from .sources.mcp import DEFAULT_HOST_MCP_URL, probe_http_mcp
 from .types import Risk
 
@@ -155,6 +156,7 @@ class Runtime:
             extra_roots=list(getattr(config, "shell_roots", []) or []),
         )
         registry.add_source(script_source)
+        registry.add_source(MediaSource(config.workspace))
 
         # All native capabilities (browser, desktop, notifications, clipboard,
         # media, ...) come from one discovered manifest. No hardcoded list.
