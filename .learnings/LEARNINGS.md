@@ -34,3 +34,8 @@
 - 症状：会话长时间 `running`、`step=0`、无 `tool_call`，`spans` 里只有一条已经成功的 model 记录。
 - 根因：流式端点只发 keepalive 不发内容时，`first_token_timeout` 看的是"下一行"，keepalive 也算一行，看门狗永远不会触发；请求本身也没有整体上限。
 - 修法：单次模型调用加 `model_step_timeout`（默认 90s）硬上限，`asyncio.wait_for` 包住主备两条腿；启动时 `reap_stale_running()` 收尾上个进程遗留的 running 会话，别让僵尸占并发。
+
+## Pattern-Key: spec-ambiguity-fake-completion
+- 症状：任务「在 /x/inactive.py 实现 mark_inactive」返回 `completed`，answer 正文是 `[stdout] exists: False`，目标文件 0 字节；换一次运行写出文件，但 `days_since_login` 算成了「距 30 天阈值的天数」而不是「距上次登录」。
+- 根因：规格没冻结（字段类型、边界闭开、输出契约都没写死）时，模型会把低成本的临近动作（`os.path.exists`）当成任务本身，然后拿检查结果当结论交卷；此时没有任何判定器能判"对不对"，系统就把空转记为完成。
+- 修法：(1) 完成前按任务里点明的产出路径校验文件存在且非空，缺就先退回重做一次，仍缺判 `incomplete`；(2) 写意图词表要覆盖「实现/重构/补/输出到」这类说法，否则护栏根本不触发；(3) 更根本的是任务入口先冻规格，规格可判定才有判定器可谈。
