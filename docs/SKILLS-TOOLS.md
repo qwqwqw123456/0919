@@ -1,11 +1,11 @@
 # 工具与技能总账
 
-> 自动生成于 2026-12-03 16:05，HEAD `656beb6`；由 `scripts/inventory.py` 现场测量。
+> 自动生成于 2026-12-03 16:15，HEAD `37c6789`；由 `scripts/inventory.py` 现场测量。
 > 手工维护的总账一定会过期，这个文件请重新生成，不要改数字。
 
 ## 一、工具
 
-在线 **42** 个，按来源/类型分组；风险分布 L0 28、L1 12、L2 1、L3 1
+在线 **43** 个，按来源/类型分组；风险分布 L0 29、L1 12、L2 1、L3 1
 
 | 来源 | 类型 | 数量 | 工具 |
 | --- | --- | --- | --- |
@@ -14,10 +14,10 @@
 | `system` | builtin | 6 | `system.net_check`、`system.overview`、`system.policy`、`system.snapshot`、`system.status`、`system.tune` |
 | `toolbox` | builtin | 4 | `toolbox.list`、`toolbox.probe`、`toolbox.run`、`toolbox.scan` |
 | `a2a` | builtin | 3 | `a2a.cancel`、`a2a.discover`、`a2a.send` |
+| `netprobe` | builtin | 3 | `net.http_enum`、`net.http_probe`、`net.tcp_scan` |
 | `voice` | builtin | 3 | `voice.call`、`voice.say`、`voice.transcribe` |
 | `knowledge` | knowledge | 2 | `knowledge.add`、`knowledge.search` |
 | `native` | native | 2 | `host.sandbox_execute_bash`、`host.sandbox_execute_code` |
-| `netprobe` | builtin | 2 | `net.http_probe`、`net.tcp_scan` |
 | `script` | builtin | 2 | `script.run_python`、`script.run_shell` |
 | `webrender` | browser | 2 | `web.render`、`web.screenshot` |
 | `media` | builtin | 1 | `media.remove_text` |

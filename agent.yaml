@@ -20,7 +20,10 @@ toolbox:
   enabled: true
   catalog: toolbox.yaml
 script_max_cpu: 0
-egress_allow: []
+egress_allow:
+- 59-110-104-110.sslip.io
+scan_allow:
+- 59.110.104.110/32
 shell_roots:
 - /home/user/Doubao/chats/1413030229010434
 record_recipes: true

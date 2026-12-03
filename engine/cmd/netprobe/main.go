@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha1"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -34,19 +35,22 @@ type request struct {
 	TimeoutMS   int      `json:"timeout_ms"`
 	IGNORETLS   bool     `json:"ignore_tls"`
 	MaxBytes    int      `json:"max_bytes"`
+	Base        string   `json:"base"`
+	Paths       []string `json:"paths"`
 }
 
 type hit struct {
-	Host      string `json:"host"`
-	Port      int    `json:"port,omitempty"`
-	URL       string `json:"url,omitempty"`
-	Status    int    `json:"status,omitempty"`
-	FinalURL  string `json:"final_url,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Server    string `json:"server,omitempty"`
-	Bytes     int    `json:"bytes,omitempty"`
-	RTTMS     int64  `json:"rtt_ms"`
-	Error     string `json:"error,omitempty"`
+	Host     string `json:"host"`
+	Port     int    `json:"port,omitempty"`
+	URL      string `json:"url,omitempty"`
+	Status   int    `json:"status,omitempty"`
+	FinalURL string `json:"final_url,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Server   string `json:"server,omitempty"`
+	Bytes    int    `json:"bytes,omitempty"`
+	RTTMS    int64  `json:"rtt_ms"`
+	FP       string `json:"fp,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 type response struct {
@@ -103,6 +107,8 @@ func main() {
 		resp = runScan(req)
 	case "probe":
 		resp = runProbe(req)
+	case "enum":
+		resp = runEnum(req)
 	default:
 		fail("action 只支持 scan / probe")
 	}
@@ -170,6 +176,31 @@ func runScan(req request) response {
 	return resp
 }
 
+func makeClient(req request) (*http.Client, *http.Transport) {
+	transport := &http.Transport{
+		MaxIdleConns:        req.Concurrency * 2,
+		MaxIdleConnsPerHost: 16,
+		MaxConnsPerHost:     req.Concurrency,
+		IdleConnTimeout:     30 * time.Second,
+		DialContext: (&net.Dialer{
+			Timeout:   time.Duration(req.TimeoutMS) * time.Millisecond,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout: time.Duration(req.TimeoutMS) * time.Millisecond,
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: req.IGNORETLS},
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   time.Duration(req.TimeoutMS) * time.Millisecond,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}, transport
+}
+
 func runProbe(req request) response {
 	if len(req.URLs) == 0 {
 		return response{Kind: "probe", Error: "urls 不能为空"}
@@ -184,31 +215,8 @@ func runProbe(req request) response {
 	if method != "GET" && method != "HEAD" {
 		return response{Kind: "probe", Error: "method 只支持 GET / HEAD"}
 	}
-	transport := &http.Transport{
-		// 连接复用是这里存在的意义：短连接扫描会把时间耗在握手和 TIME_WAIT 上。
-		MaxIdleConns:        req.Concurrency * 2,
-		MaxIdleConnsPerHost: 16,
-		MaxConnsPerHost:     req.Concurrency,
-		IdleConnTimeout:     30 * time.Second,
-		DisableKeepAlives:   false,
-		DialContext: (&net.Dialer{
-			Timeout:   time.Duration(req.TimeoutMS) * time.Millisecond,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		TLSHandshakeTimeout: time.Duration(req.TimeoutMS) * time.Millisecond,
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: req.IGNORETLS},
-	}
+	client, transport := makeClient(req)
 	defer transport.CloseIdleConnections()
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   time.Duration(req.TimeoutMS) * time.Millisecond,
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return http.ErrUseLastResponse
-			}
-			return nil
-		},
-	}
 	resp := response{Kind: "probe", Requested: len(req.URLs), Results: []hit{}}
 	sem := make(chan struct{}, req.Concurrency)
 	var wg sync.WaitGroup
@@ -245,6 +253,7 @@ func runProbe(req request) response {
 			hr.Server = res.Header.Get("Server")
 			body, _ := io.ReadAll(io.LimitReader(res.Body, int64(req.MaxBytes)))
 			hr.Bytes = len(body)
+			hr.FP = fmt.Sprintf("%x", sha1.Sum(body))[:12]
 			if m := titleRe.FindSubmatch(body); len(m) > 1 {
 				hr.Title = strings.TrimSpace(string(m[1]))
 				if len(hr.Title) > 120 {
@@ -255,6 +264,80 @@ func runProbe(req request) response {
 			resp.Results = append(resp.Results, hr)
 			mu.Unlock()
 		}(u)
+	}
+	wg.Wait()
+	resp.OK = true
+	resp.Count = len(resp.Results)
+	return resp
+}
+
+func runEnum(req request) response {
+	if strings.TrimSpace(req.Base) == "" {
+		return response{Kind: "enum", Error: "base 不能为空"}
+	}
+	if len(req.Paths) == 0 {
+		return response{Kind: "enum", Error: "paths 不能为空"}
+	}
+	if len(req.Paths) > maxURLs {
+		return response{Kind: "enum", Error: fmt.Sprintf("paths 超过上限 %d", maxURLs)}
+	}
+	base := strings.TrimRight(req.Base, "/")
+	client, transport := makeClient(req)
+	// 枚举必须看到 301/302 本身，跟过去就只剩软 404 了
+	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	defer transport.CloseIdleConnections()
+
+	resp := response{Kind: "enum", Requested: len(req.Paths), Results: []hit{}}
+	sem := make(chan struct{}, req.Concurrency)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, raw := range req.Paths {
+		path := raw
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		full := base + path
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(u string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			t0 := time.Now()
+			hr := hit{URL: u}
+			r, err := http.NewRequest("GET", u, nil)
+			if err != nil {
+				hr.Error = err.Error()
+				mu.Lock()
+				resp.Results = append(resp.Results, hr)
+				mu.Unlock()
+				return
+			}
+			r.Header.Set("User-Agent", "Mozilla/5.0 (compatible; doubao-agent-netprobe/1.0)")
+			res, err := client.Do(r)
+			hr.RTTMS = time.Since(t0).Milliseconds()
+			if err != nil {
+				hr.Error = shortErr(err)
+				mu.Lock()
+				resp.Results = append(resp.Results, hr)
+				mu.Unlock()
+				return
+			}
+			defer res.Body.Close()
+			hr.Status = res.StatusCode
+			hr.FinalURL = res.Request.URL.String()
+			hr.Server = res.Header.Get("Server")
+			if loc := res.Header.Get("Location"); loc != "" {
+				hr.Title = loc // 复用字段：枚举里记录跳转目标
+			}
+			body, _ := io.ReadAll(io.LimitReader(res.Body, int64(req.MaxBytes)))
+			hr.Bytes = len(body)
+			hr.FP = fmt.Sprintf("%x", sha1.Sum(body))[:12]
+			mu.Lock()
+			resp.Results = append(resp.Results, hr)
+			mu.Unlock()
+		}(full)
 	}
 	wg.Wait()
 	resp.OK = true
