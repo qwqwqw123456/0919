@@ -1182,6 +1182,10 @@ class Agent:
                 # 不允许"脚本跑完就算交付"——编译器/运行时兜住的只是语法和不崩。
                 planned_session = outcome.get("session_id") or session_id
                 if planned_session:
+                    # 规划阶段已经写过一次终态；回落重做时先恢复 running，
+                    # 否则轮询方看到 incomplete 会以为任务结束了，把"正在重做"当成"失败收工"。
+                    self.sessions.finish(planned_session, "规划未通过验收，回落重做中", "running")
+                    self.audit.append(planned_session, "plan_retry", answer=str(outcome.get("answer") or "")[:300])
                     self.sessions.append_message(
                         planned_session,
                         0,

@@ -259,3 +259,4 @@ async def test_script_plan_without_artifact_falls_back_to_real_work(tmp_path) ->
     assert any(e["event"] == "deliverable_missing" for e in events)
     transcript = SessionStore(db).messages(result["session_id"])
     assert any("没有通过验收" in str(m.get("content") or "") for m in transcript)
+    assert any(e["event"] == "plan_retry" for e in events)
