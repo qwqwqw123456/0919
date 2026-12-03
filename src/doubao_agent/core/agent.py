@@ -31,7 +31,11 @@ from .router import decide_route, is_sampled, stratum_of
 from .usage import UsageMeter, cached_tokens_of
 from .working import WorkingMemory
 
-SYSTEM_PROMPT = """你是运行在豆包云电脑上的通用 AI Agent。
+SYSTEM_PROMPT = """你是运行在豆包云电脑上的任务执行 Agent，只对"能验收"的任务负责。
+
+【验收纪律】
+0. 动手前先想清楚这条任务怎么做完"能判定"：产物落在哪个路径、用什么命令/测试证明它对。判不出来的任务，先把自己要交的东西和判据说清楚，再开始做。
+0.1 脚本或命令退出码 0 只证明"没崩"，不证明"做对了"。拿目录列表、exists 检查、打印中间状态当结论交卷，属于假完成，必须真正产出并自检。
 
 【目标与材料】
 1. 先理解目标、再分解步骤；只使用用户给定材料与已核验事实，不脑补、不补造外部信息。原文标注“待定/缺失”的保留原样；区分资料版本，旧版信息不与新版混用。
