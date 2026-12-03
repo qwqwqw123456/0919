@@ -127,7 +127,10 @@ def _ip_allowed(host: str, allow: list[str]) -> bool:
 
 
 def _authorized(hosts: list[str], scan_allow: list[str]) -> str | None:
-    allow = _egress_allow()
+    from ..core.grants import active
+
+    allow = _egress_allow() | set(active())
+    scan_allow = list(scan_allow) + [item for item in active() if item not in allow]
     for host in hosts:
         if not host or host in _LOCAL:
             continue

@@ -150,6 +150,15 @@ def deliverable_paths(task: str) -> list[str]:
     return [p for p in dict.fromkeys(paths) if p]
 
 
+def plan_blocked(outcome: dict[str, Any] | None) -> bool:
+    """规划失败是否属于"策略/授权拦截"。这类失败重做无意义，答案本身就是结论。"""
+    if not outcome:
+        return False
+    if outcome.get("blocked"):
+        return True
+    return "执行前拦截" in str(outcome.get("answer") or "")
+
+
 def _marker_only(text: str) -> bool:
     """回答是否只剩不可信边界标记（实测模型偶发只回 <<UNTRUSTED:xx>>，等于零信息）。"""
     stripped = _MARK_RE.sub("", text or "").strip()
@@ -1180,6 +1189,10 @@ class Agent:
                 outcome = await self._execute_plan(task, plan, on_event, session_id=session_id)
                 if outcome.get("status") in ("completed", "cancelled"):
                     return outcome
+                if plan_blocked(outcome):
+                    # 被策略/授权挡住的任务，答案本身就是要给用户的结论（改配置或换目标），
+                    # 回落重做只会把它变成一次模型往返浪费。
+                    return outcome
                 # 规划模式只当快路径：没通过验收就带着失败证据回落主循环重做，
                 # 不允许"脚本跑完就算交付"——编译器/运行时兜住的只是语法和不崩。
                 planned_session = outcome.get("session_id") or session_id
@@ -1489,6 +1502,7 @@ class Agent:
         session_id: str | None = None,
     ) -> dict[str, Any]:
         """执行入口规划；一次规划一次执行，之后不再回调模型。"""
+        blocked_by_policy = False
         if not session_id:
             session_id = self.sessions.create(task)
         self._live_session_id = session_id
@@ -1603,6 +1617,10 @@ class Agent:
                     ok = False
                     done[step_id] = False
                     answers.append(f"第 {index} 步 {tool} 失败：{result.error}")
+                    if (result.error or "").startswith("执行前拦截"):
+                        # 授权/策略拦截是决定，不是偶发故障：重做一遍还是不通过，
+                        # 只会多烧几轮模型往返（实测还会把会话拖进连续空响应）。
+                        blocked_by_policy = True
                     continue
                 done[step_id] = True
                 answers.append(result.content)
@@ -1625,6 +1643,7 @@ class Agent:
             "steps": step_count,
             "recipe_id": recipe_id,
             "planned": True,
+            "blocked": blocked_by_policy,
             "usage": self.usage.snapshot(),
         }
 

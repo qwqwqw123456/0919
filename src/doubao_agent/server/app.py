@@ -727,7 +727,14 @@ def create_app(config: Config) -> FastAPI:
 
     @app.post("/api/run")
     async def run(payload: dict[str, Any]) -> dict[str, Any]:
-        task = (payload or {}).get("task", "").strip()
+        from ..core import grants
+
+        raw_task = (payload or {}).get("task", "").strip()
+        # 入口解析（只在这里解析）：任务开头的 [AUTHORIZED: ...] 标记 + payload 显式字段，
+        # 两者取并集；任务正文里的标记会被剥掉，免得模型把它当内容复述。
+        task, tagged = grants.parse(raw_task)
+        explicit = (payload or {}).get("allow_targets") or []
+        allow_targets = grants.normalize(list(explicit) + tagged) if explicit or tagged else []
         if not task:
             raise HTTPException(status_code=400, detail="task is required")
         runtime = rt()
@@ -735,7 +742,7 @@ def create_app(config: Config) -> FastAPI:
 
         async def _background() -> None:
             try:
-                await runtime.start_run(task, session_id, on_event=bus.publish)
+                await runtime.start_run(task, session_id, on_event=bus.publish, allow_targets=allow_targets)
             except Exception as exc:  # noqa: BLE001 - keep the console alive
                 runtime.sessions.finish(session_id, f"{type(exc).__name__}: {exc}", "failed")
 

@@ -122,8 +122,11 @@ def _check_text(text: str, *, python: bool) -> str | None:
 def _egress_allow() -> set[str]:
     import os
 
+    from .grants import active
+
     raw = os.environ.get("AGENT_EGRESS_ALLOW", "")
-    return {item.strip().lower() for item in raw.split(",") if item.strip()}
+    permanent = {item.strip().lower() for item in raw.split(",") if item.strip()}
+    return permanent | set(active())
 
 
 def _host_of(url: str) -> str:
@@ -187,7 +190,12 @@ def check_readonly_command(command: str) -> str | None:
                 targets = [(_host_of(u) or "") for u in _URL.findall(cmd)] or [
                     m.group(1) for m in _HOSTPORT.finditer(cmd)
                 ]
-                if targets and all(t in _LOCAL_HOSTS for t in targets):
+                # 本机探活，或目标已在授权集合内（常驻 egress_allow / 任务级临时授权），才算放行
+                allow = _egress_allow()
+                if targets and all(
+                    t in _LOCAL_HOSTS or any(t == a or t.endswith("." + a) for a in allow)
+                    for t in targets
+                ):
                     continue
             return f"含出网命令 `{head}`：默认不放行，需要联网请明确申请授权目标。"
         if head not in _READONLY_BIN and head not in _READONLY_SUB:

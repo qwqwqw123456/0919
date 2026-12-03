@@ -482,6 +482,7 @@ class Runtime:
         guard_seconds: float | None = None,
         usage: UsageMeter | None = None,
         foreground: bool = True,
+        allow_targets: list[str] | None = None,
     ) -> dict[str, Any]:
         """每次运行使用独立 Agent，取消只影响该会话，不波及其他并发任务。"""
         session_id = session_id or self.sessions.create(task)
@@ -492,8 +493,14 @@ class Runtime:
         self._runs[session_id] = agent
         if foreground:
             self.foreground += 1
+        from .core.grants import grant
+
         try:
-            result = await agent.run(task, session_id, on_event=on_event, images=images)
+            # 临时授权只在这次运行有效；grant 用 contextvar，并发任务各看各的。
+            with grant(allow_targets or []) as granted:
+                if granted:
+                    agent.audit.append(session_id, "grant", targets=granted) if hasattr(agent, "audit") else None
+                result = await agent.run(task, session_id, on_event=on_event, images=images)
         finally:
             if foreground:
                 self.foreground = max(0, self.foreground - 1)

@@ -83,3 +83,16 @@ def test_egress_allowlist_hits(monkeypatch):
     monkeypatch.setenv("AGENT_EGRESS_ALLOW", "github.com")
     assert pf.check("script.run_shell", {"command": "curl https://api.github.com/user"}) is None
     assert pf.check("script.run_shell", {"command": "curl https://evil.example.org/x"})
+
+
+def test_curl_allowed_when_target_is_authorized():
+    from doubao_agent.core import grants
+    from doubao_agent.core.preflight import check, check_egress
+
+    cmd = "curl -sS https://example.com/"
+    assert check_egress(cmd) is not None          # 默认：目标未授权
+    assert check("script.run_shell", {"command": cmd}) is not None
+    with grants.grant(["example.com"]):
+        assert check_egress(cmd) is None
+        assert check("script.run_shell", {"command": cmd}) is None
+    assert check_egress(cmd) is not None          # 临时授权随作用域失效
