@@ -38,4 +38,4 @@ async def test_persona_injected_into_system_prompt(tmp_path) -> None:
     text = agent._system_prompt_for("任意任务")
     assert "【身份】资深全栈工程师" in text
     # 静态段保持不动：人设只出现在其后
-    assert text.startswith("你是运行在豆包云电脑上的通用 AI Agent")
+    assert text.startswith("你是运行在豆包云电脑上的任务执行 Agent")

@@ -199,7 +199,9 @@ class Runtime:
         knowledge = KnowledgeStore(config.db_path, aembed=aembed)
         registry.add_source(KnowledgeSource(knowledge))
         registry.add_source(
-            SystemSource(config.workspace, db_path=config.db_path, runs_dir=config.runs_dir)
+            SystemSource(
+                config.workspace, db_path=config.db_path, runs_dir=config.runs_dir, perf=perf
+            )
         )
         voice_src: VoiceSource | None = None
         if getattr(config, "voice_enabled", True):

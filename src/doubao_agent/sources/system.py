@@ -291,11 +291,16 @@ class SystemSource:
     kind = SourceKind.BUILTIN
 
     def __init__(
-        self, workspace: str | Path, db_path: str | Path | None = None, runs_dir: str | Path | None = None
+        self,
+        workspace: str | Path,
+        db_path: str | Path | None = None,
+        runs_dir: str | Path | None = None,
+        perf: Any = None,
     ) -> None:
         self.workspace = str(workspace)
         self.db_path = str(db_path) if db_path else None
         self.runs_dir = str(runs_dir) if runs_dir else None
+        self.perf = perf
 
     async def list_tools(self) -> list[ToolSpec]:
         return [
@@ -380,6 +385,57 @@ class SystemSource:
                 idempotent=True,
                 source=self.name,
             ),
+            ToolSpec(
+                name="policy",
+                description=(
+                    "读当前「网络通信 / 模型等待」策略：每项的值与来源（default/preset/agent.yaml/env）、"
+                    "实测模型延迟 p50/p90 与失败数、允许的取值边界、以及基于实测的调整建议。"
+                    "觉得慢、或想提速之前，先读它拿数据，不要凭感觉调参。"
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "section": {
+                            "type": "string",
+                            "enum": ["all", "net", "model"],
+                            "description": "只看某一族，默认 all",
+                        }
+                    },
+                },
+                kind=self.kind,
+                risk=Risk.READ,
+                idempotent=True,
+                source=self.name,
+            ),
+            ToolSpec(
+                name="tune",
+                description=(
+                    "改「网络通信 / 模型等待」策略并立即生效、写回 agent.yaml：给 preset"
+                    "（turbo 追延迟 / balanced 默认 / careful 追成功率），或给 changes 逐项改，"
+                    "如「model.first_byte」→ 8、「net.retries」→ 2。越界会被拒绝并告知允许范围。"
+                    "必须写 reason。改的是运行参数、不是任务内容，改完用同一任务复测才算提速成立。"
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "preset": {"type": "string", "description": "turbo / balanced / careful"},
+                        "changes": {
+                            "type": "object",
+                            "description": "逐项改写，「族.字段」→ 值，例：{'model.first_byte': 8}",
+                        },
+                        "reason": {"type": "string", "description": "为什么改，要能被审计看懂"},
+                        "persist": {
+                            "type": "boolean",
+                            "description": "是否写回 agent.yaml，默认 true；false 只影响本进程",
+                        },
+                    },
+                    "required": ["reason"],
+                },
+                kind=self.kind,
+                risk=Risk.REVERSIBLE,
+                idempotent=False,
+                source=self.name,
+            ),
         ]
 
     async def call_tool(self, call: ToolCall) -> ToolResult:
@@ -442,6 +498,12 @@ class SystemSource:
                 meta={"probe": probe},
             )
 
+        if call.name == "policy":
+            return self._policy_report(str(args.get("section") or "all"))
+
+        if call.name == "tune":
+            return await self._tune(args)
+
         return ToolResult(call_id=call.call_id, ok=False, error=f"unknown system tool: {call.name}")
 
     async def health(self) -> tuple[bool, str]:
@@ -450,3 +512,122 @@ class SystemSource:
 
     async def aclose(self) -> None:
         return None
+
+    # ---------- 策略读写 ----------
+    def _policy_report(self, section: str = "all") -> ToolResult:
+        perf = self.perf
+        if perf is None:
+            return ToolResult(
+                call_id="policy", ok=False, error="策略层未挂载：当前进程跑的是内置默认值，改不了"
+            )
+        from ..core.netpolicy import BOUNDS, PRESETS
+
+        snap = perf.snapshot()
+        rows = [r for r in perf.explain() if section == "all" or r["key"].startswith(section + ".")]
+        stats = perf.stats()
+        tips = perf.suggest()
+        lines = [
+            f"preset={snap.get('preset') or '（未设）'} version={snap.get('version')}",
+            "实测：" + "；".join(
+                f"{fam} n={v['n']} p50={v['p50']} p90={v['p90']} 失败={v['fails']}"
+                for fam, v in stats.items()
+            ),
+            "",
+            "[当前值]",
+        ]
+        for r in rows:
+            bounds = BOUNDS.get(r["key"])
+            limit = f"  范围 {bounds[0]}~{bounds[1]}" if bounds else ""
+            lines.append(f"{r['key']} = {r['value']}  ({r['source']}){limit}")
+        lines.append("")
+        lines.append("[可选 preset] " + ", ".join(sorted(PRESETS)))
+        if tips:
+            lines.append("")
+            lines.append("[按实测的建议，只建议不自动改]")
+            for tip in tips:
+                lines.append(f"{tip['key']} → {tip['to']}：{tip['why']}")
+        else:
+            lines.append("")
+            lines.append("[按实测的建议] 暂无（实测样本不足或当前值已贴合）")
+        return ToolResult(
+            call_id="policy",
+            ok=True,
+            content="\n".join(lines),
+            meta={"policy": {"snapshot": {"preset": snap.get("preset"), "version": snap.get("version")},
+                             "rows": rows, "stats": stats, "suggestions": tips}},
+        )
+
+    async def _tune(self, args: dict[str, Any]) -> ToolResult:
+        perf = self.perf
+        if perf is None:
+            return ToolResult(
+                call_id="tune", ok=False, error="策略层未挂载：当前进程跑的是内置默认值，改不了"
+            )
+        from ..core.netpolicy import PolicyError
+
+        reason = str(args.get("reason") or "").strip()
+        if not reason:
+            return ToolResult(call_id="tune", ok=False, error="必须写 reason，说明为什么改")
+        before = {r["key"]: r["value"] for r in perf.explain()}
+        before_snap = perf.snapshot()
+        persist = bool(args.get("persist", True))
+        preset = str(args.get("preset") or "").strip()
+        changes = args.get("changes") or {}
+        if not preset and not isinstance(changes, dict):
+            return ToolResult(call_id="tune", ok=False, error="changes 必须是「族.字段」→ 值的对象")
+        if not preset and not changes:
+            return ToolResult(call_id="tune", ok=False, error="preset 和 changes 至少给一个")
+        try:
+            if preset:
+                perf.preset(preset, persist=persist)
+            if changes:
+                for key, value in changes.items():
+                    # 逐项走 set()：_assign 里的边界与交叉校验在这一层，非法值当场拒
+                    perf.set(key, value, persist=False)
+                if persist and perf.path is not None:
+                    perf._persist()
+        except PolicyError as exc:
+            return ToolResult(call_id="tune", ok=False, error=f"拒绝改动：{exc}")
+        issues = perf.check_consistency()
+        if issues:
+            # 组合非法：把改动整体还原，不留半套配置
+            from dataclasses import fields
+
+            snap_before = perf.snapshot()
+            for fam in ("net", "model"):
+                for f in fields(snap_before[fam]):
+                    perf.set(f"{fam}.{f.name}", getattr(before_snap[fam], f.name), persist=False)
+            if persist and perf.path is not None:
+                perf._persist()
+            return ToolResult(
+                call_id="tune",
+                ok=False,
+                error="改动组合不合法，已整体回滚：" + "；".join(issues),
+            )
+        after = {r["key"]: r["value"] for r in perf.explain()}
+        diff = {
+            k: [before.get(k), after.get(k)]
+            for k in after
+            if before.get(k) != after.get(k)
+        }
+        if not diff:
+            return ToolResult(
+                call_id="tune", ok=True, content="值没变化（可能已经是目标值）",
+                meta={"tune": {"reason": reason, "diff": {}, "persisted": persist}},
+            )
+        now = perf.snapshot()
+        lines = [f"preset={now.get('preset') or '（保持）'} version={now.get('version')}", f"reason={reason}", ""]
+        for k, (old_v, new_v) in diff.items():
+            lines.append(f"{k}: {old_v} → {new_v}")
+        lines.append("")
+        lines.append(
+            "注意：正在执行的这次调用用的是改动前的快照，新值从下一次网络/模型调用起生效；"
+            "提没提速要用同一任务复测对比，不能凭感觉宣布。"
+        )
+        return ToolResult(
+            call_id="tune",
+            ok=True,
+            content="\n".join(lines),
+            meta={"tune": {"reason": reason, "diff": diff, "persisted": persist,
+                           "version": perf.version}},
+        )

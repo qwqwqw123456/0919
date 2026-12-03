@@ -84,6 +84,31 @@ PRESETS: dict[str, dict[str, dict[str, Any]]] = {
 
 ENV_PREFIX = "AGENT_POLICY_"
 
+# 硬边界：Agent 可以自己调策略，但没有边界就是自己踩自己的刹车。
+# 越界直接报错，不静默夹取——夹取会让"我以为改成了 5"和实际值不一致，事故时查不出来。
+BOUNDS: dict[str, tuple[float, float]] = {
+    "net.connect_timeout": (0.2, 30.0),
+    "net.read_timeout": (1.0, 300.0),
+    "net.write_timeout": (1.0, 120.0),
+    "net.pool_timeout": (0.2, 60.0),
+    "net.retries": (0, 5),
+    "net.backoff_base": (0.0, 10.0),
+    "net.backoff_max": (0.0, 60.0),
+    "net.jitter": (0.0, 1.0),
+    "net.keepalive": (1, 200),
+    "net.max_connections": (1, 500),
+    # model.timeout 下限 5s：允许 0 等于允许"无限等"，一次卡死就整单挂住
+    "model.timeout": (5.0, 900.0),
+    "model.first_byte": (1.0, 180.0),
+    "model.retries": (0, 5),
+    "model.backoff_base": (0.0, 10.0),
+    "model.backoff_max": (0.0, 60.0),
+    "model.jitter": (0.0, 1.0),
+    "model.poll_interval": (0.05, 30.0),
+    "model.poll_max": (0.2, 300.0),
+    "model.poll_timeout": (0.0, 1800.0),
+}
+
 
 class PolicyError(ValueError):
     """配置非法：宁可报错，不静默纠正成别的值。"""
@@ -189,8 +214,14 @@ class Policy:
             value = _coerce(default, raw)
         except (TypeError, ValueError) as exc:
             raise PolicyError(f"{fam}.{key} 的值不合法：{raw!r}") from exc
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and value < 0:
-            raise PolicyError(f"{fam}.{key} 不能为负：{value}")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if value < 0:
+                raise PolicyError(f"{fam}.{key} 不能为负：{value}")
+            bounds = BOUNDS.get(f"{fam}.{key}")
+            if bounds and not (bounds[0] <= value <= bounds[1]):
+                raise PolicyError(
+                    f"{fam}.{key}={value} 越界，允许范围 {bounds[0]}~{bounds[1]}"
+                )
         setattr(target, key, value)
         self._sources[f"{fam}.{key}"] = source
 
@@ -310,6 +341,23 @@ class Policy:
             self._mtime = self.path.stat().st_mtime
         except OSError:
             self._mtime = -1.0
+
+    def check_consistency(self) -> list[str]:
+        """整体自查：单项都合法，组合起来会不会自相矛盾。返回问题列表，空=通过。"""
+        with self._lock:
+            issues = []
+            if self._model.first_byte > self._model.timeout:
+                issues.append(
+                    f"model.first_byte={self._model.first_byte} 大于 model.timeout={self._model.timeout}"
+                )
+            for fam, obj in (("net", self._net), ("model", self._model)):
+                if obj.backoff_max and obj.backoff_base and obj.backoff_max < obj.backoff_base:
+                    issues.append(f"{fam}.backoff_max={obj.backoff_max} 小于 backoff_base={obj.backoff_base}")
+            if self._model.poll_max < self._model.poll_interval:
+                issues.append(
+                    f"model.poll_max={self._model.poll_max} 小于 poll_interval={self._model.poll_interval}"
+                )
+            return issues
 
     # ---------- 观测与建议 ----------
     def record(self, fam: str, latency: float, ok: bool = True) -> None:
