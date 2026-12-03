@@ -1188,9 +1188,10 @@ class Agent:
                         {
                             "role": "user",
                             "content": (
-                                f"上一轮执行没有通过验收：{str(outcome.get('answer') or '')[:400]}\n"
-                                "继续把任务真正做完：产物必须真的写进目标路径，"
-                                "不要再用检查文件状态、打印结果来回答。"
+                                f"上一轮执行没有通过验收：{str(outcome.get('answer') or '')[:300]}\n"
+                                f"现在直接动手：用 script.run_python 把完整内容写进 "
+                                f"{(deliverable_paths(task) or ['目标路径'])[0]}，写完 import 进来"
+                                "跑一个最小用例自测，再给结论。做不到就说清缺什么，不要空着不答。"
                             ),
                         },
                     )
