@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>agentd 控制台</title>
+<style>
+:root{--bg:#0e1420;--card:#161d2c;--line:#25314a;--txt:#e8f0f8;--dim:#8fa3bb;
+  --ok:#4ade80;--warn:#fbbf24;--err:#f87171;--acc:#4fc3f7;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);
+  font:14px/1.6 -apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif}
+.wrap{max-width:1080px;margin:0 auto;padding:16px 14px 60px}
+h1{font-size:22px;margin:6px 0 2px}
+.sub{color:var(--dim);font-size:12px;margin-bottom:16px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px}
+.dot.off{background:var(--err)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px;margin-bottom:18px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.stat b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+.stat span{color:var(--dim);font-size:11px}
+section{margin-bottom:22px}
+.head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.head h2{font-size:15px;margin:0}
+table{width:100%;border-collapse:collapse;background:var(--card);
+  border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:13px}
+th,td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--dim);font-weight:500;font-size:12px;background:#131a27}
+tr:last-child td{border-bottom:0}
+.tag{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;border:1px solid}
+.tag.active{color:var(--ok);border-color:#2c6b45;background:#10251a}
+.tag.paused{color:var(--warn);border-color:#6b5624;background:#241d0f}
+.tag.archived,.tag.done{color:var(--dim);border-color:var(--line)}
+.tag.bad{color:var(--err);border-color:#6b2c2c;background:#251010}
+.btn{background:#1d2739;color:var(--txt);border:1px solid var(--line);border-radius:8px;
+  padding:4px 9px;font-size:12px;cursor:pointer;margin:0 4px 4px 0;font-family:inherit}
+.btn:hover{border-color:#3c527a}
+.btn.pri{background:#14405a;border-color:#1f6a90;color:#bfe9ff}
+.btn.dan{background:#3a1616;border-color:#6b2c2c;color:#ffc9c9}
+form{background:var(--card);border:1px solid var(--line);border-radius:12px;
+  padding:12px;display:none;margin-bottom:10px}
+form.on{display:block}
+form .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:8px}
+input,select,textarea{width:100%;background:#0f1522;border:1px solid var(--line);
+  border-radius:8px;color:var(--txt);padding:7px 9px;font:inherit;font-size:13px}
+textarea{min-height:56px;resize:vertical}
+label{display:block;color:var(--dim);font-size:11px;margin-bottom:3px}
+.logs{background:var(--card);border:1px solid var(--line);border-radius:12px;
+  padding:10px 12px;max-height:320px;overflow:auto;font-size:12px;
+  font-family:ui-monospace,Menlo,monospace}
+.log{display:flex;gap:8px;padding:3px 0;border-bottom:1px dashed #1e2839}
+.log:last-child{border-bottom:0}
+.log time{color:#5d7089;flex:0 0 74px}
+.log .m{flex:1;word-break:break-all}
+.m.err{color:#ffb4b4}
+.empty{color:var(--dim);text-align:center;padding:14px;font-size:12px}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);
+  background:#14405a;border:1px solid #1f6a90;color:#bfe9ff;padding:8px 16px;
+  border-radius:10px;font-size:13px;opacity:0;transition:.25s;pointer-events:none}
+.toast.on{opacity:1}
+@media(max-width:560px){th:nth-child(3),td:nth-child(3){display:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>agentd 控制台</h1>
+  <div class="sub"><span id="state" class="dot off"></span><span id="stateTxt">连接中…</span></div>
+  <div class="stats" id="stats"></div>
+
+  <section>
+    <div class="head"><h2>Agent（<span id="agentN">0</span>）</h2>
+      <button class="btn pri" onclick="toggle('fAgent')">+ 新建 Agent</button></div>
+    <form id="fAgent" onsubmit="addAgent(event)">
+      <div class="row">
+        <div><label>名称</label><input name="name" required placeholder="例如 采集者"></div>
+        <div><label>角色</label><input name="role" placeholder="planner / executor"></div>
+        <div><label>模型</label><input name="model" placeholder="可选"></div>
+      </div>
+      <label>系统提示词</label>
+      <textarea name="system_prompt" placeholder="这个 agent 负责什么、边界在哪"></textarea>
+      <div style="margin-top:8px"><button class="btn pri" type="submit">创建</button></div>
+    </form>
+    <table><thead><tr><th>名称</th><th>角色</th><th>状态</th><th>最近活动</th><th>操作</th></tr></thead>
+      <tbody id="agents"></tbody></table>
+  </section>
+
+  <section>
+    <div class="head"><h2>任务（<span id="taskN">0</span>）</h2>
+      <button class="btn pri" onclick="toggle('fTask')">+ 新建任务</button></div>
+    <form id="fTask" onsubmit="addTask(event)">
+      <div class="row">
+        <div><label>标题</label><input name="title" required placeholder="例如 每小时巡检"></div>
+        <div><label>调度</label>
+          <select name="schedule_type">
+            <option value="manual">手动</option>
+            <option value="cron">cron</option>
+            <option value="interval">按秒间隔</option>
+            <option value="once">一次性</option>
+          </select></div>
+        <div><label>表达式 / 秒数 / epoch</label><input name="schedule" placeholder="*/30 * * * * 或 3600"></div>
+        <div><label>动作</label>
+          <select name="action_type">
+            <option value="shell">shell</option>
+            <option value="note">note</option>
+            <option value="http">http</option>
+          </select></div>
+      </div>
+      <label>命令 / 内容（shell 填命令，note 填文本，http 填 URL）</label>
+      <textarea name="payload_text" placeholder="uptime && df -h"></textarea>
+      <div style="margin-top:8px"><button class="btn pri" type="submit">创建</button></div>
+    </form>
+    <table><thead><tr><th>#</th><th>标题</th><th>调度</th><th>上次结果</th><th>操作</th></tr></thead>
+      <tbody id="tasks"></tbody></table>
+  </section>
+
+  <section>
+    <div class="head"><h2>日志</h2><button class="btn" onclick="load()">刷新</button></div>
+    <div class="logs" id="logs"></div>
+  </section>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+function toast(t){const el=$("#toast");el.textContent=t;el.classList.add("on");
+  clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove("on"),1800);}
+function toggle(id){document.getElementById(id).classList.toggle("on")}
+const esc = s => String(s??"").replace(/[&<>\"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function ago(ts){if(!ts)return "—";const d=Date.now()/1000-ts;if(d<60)return Math.floor(d)+"秒前";
+  if(d<3600)return Math.floor(d/60)+"分前";if(d<86400)return Math.floor(d/3600)+"小时前";
+  return new Date(ts*1000).toLocaleString("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});}
+
+async function api(path,opt){
+  const r=await fetch(path,Object.assign({headers:{"Content-Type":"application/json"}},opt||{}));
+  let j; try{j=await r.json()}catch(e){j={ok:false,error:"响应非 JSON"}}
+  if(!r.ok && j.ok===undefined)j.ok=false; return j;
+}
+
+async function load(){
+  try{
+    const s=await api("/api/stats");
+    $("#state").className="dot"+(s.runtime_running?"":" off");
+    $("#stateTxt").textContent=(s.runtime_running?"调度运行中 · tick "+s.ticks:"调度未运行")+
+      " · 运行 "+Math.floor((s.uptime_s||0)/60)+" 分钟";
+    $("#stats").innerHTML=[
+      ["Agent 总数",s.agents_total],["活跃 Agent",s.agents_active],
+      ["任务总数",s.tasks_total],["活跃任务",s.tasks_active],
+      ["已执行",s.executed],["日志条数",s.logs]
+    ].map(([k,v])=>`<div class="stat"><b>${v??0}</b><span>${k}</span></div>`).join("");
+
+    const a=await api("/api/agents");
+    const list=a.agents||[]; $("#agentN").textContent=list.length;
+    $("#agents").innerHTML=list.length?list.map(x=>`<tr>
+      <td><b>${esc(x.name)}</b><div style="color:#7f93ab;font-size:11px">${esc(x.role||"—")}</div></td>
+      <td>${esc(x.model||"—")}</td>
+      <td><span class="tag ${x.status}">${x.status}</span></td>
+      <td>${ago(x.last_active_at)}</td>
+      <td><button class="btn" onclick="setAgent(${x.id},'${x.status==='active'?'paused':'active'}')">${x.status==='active'?'暂停':'恢复'}</button>
+        <button class="btn dan" onclick="delAgent(${x.id})">删除</button></td></tr>`).join("")
+      :`<tr><td colspan="5" class="empty">还没有 agent，点右上角新建</td></tr>`;
+
+    const t=await api("/api/tasks");
+    const tl=t.tasks||[]; $("#taskN").textContent=tl.length;
+    $("#tasks").innerHTML=tl.length?tl.map(x=>`<tr>
+      <td>${x.id}</td>
+      <td><b>${esc(x.title)}</b><div style="color:#7f93ab;font-size:11px">${esc(x.action_type)} · ${esc(x.schedule_type)} ${esc(x.schedule||"")}</div></td>
+      <td>${x.next_run_at?ago(x.next_run_at).replace("前","后"):"—"}</td>
+      <td><span class="tag ${x.last_result&&x.last_result.startsWith('ERR')?'bad':'done'}">${esc((x.last_result||"—").slice(0,40))}</span></td>
+      <td><button class="btn" onclick="runTask(${x.id})">执行</button>
+        <button class="btn" onclick="pauseTask(${x.id},'${x.status==='active'?'paused':'active'}')">${x.status==='active'?'暂停':'恢复'}</button>
+        <button class="btn dan" onclick="delTask(${x.id})">删除</button></td></tr>`).join("")
+      :`<tr><td colspan="5" class="empty">还没有任务</td></tr>`;
+
+    const l=await api("/api/logs");
+    $("#logs").innerHTML=(l.logs||[]).length?(l.logs||[]).map(x=>
+      `<div class="log"><time>${new Date(x.ts*1000).toLocaleTimeString("zh-CN",{hour12:false})}</time>
+       <span class="m ${x.level==='error'?'err':''}">${esc(x.message)}</span></div>`).join("")
+      :`<div class="empty">暂无日志</div>`;
+  }catch(e){
+    $("#state").className="dot off";
+    $("#stateTxt").textContent="连接失败："+e.message;
+  }
+}
+
+async function addAgent(ev){
+  ev.preventDefault(); const f=new FormData(ev.target);
+  const j=await api("/api/agents",{method:"POST",body:JSON.stringify({
+    name:f.get("name"),role:f.get("role"),model:f.get("model"),
+    system_prompt:f.get("system_prompt")})});
+  if(j.ok){toast("已创建 "+j.agent.name);ev.target.reset();ev.target.classList.remove("on");load()}
+  else toast("失败："+j.error);
+}
+async function setAgent(id,status){
+  const j=await api("/api/agents/"+id,{method:"PATCH",body:JSON.stringify({status})});
+  toast(j.ok?"状态已改为 "+status:("失败:"+j.error)); load();
+}
+async function delAgent(id){
+  if(!confirm("确认删除这个 agent？"))return;
+  const j=await api("/api/agents/"+id,{method:"DELETE"}); toast(j.ok?"已删除":"失败"); load();
+}
+async function addTask(ev){
+  ev.preventDefault(); const f=new FormData(ev.target);
+  const type=f.get("action_type"), txt=(f.get("payload_text")||"").trim();
+  let payload={};
+  if(type==="shell")payload={cmd:txt};
+  else if(type==="note")payload={text:txt};
+  else if(type==="http")payload={url:txt};
+  const j=await api("/api/tasks",{method:"POST",body:JSON.stringify({
+    title:f.get("title"),schedule_type:f.get("schedule_type"),
+    schedule:f.get("schedule"),action_type:type,payload})});
+  if(j.ok){toast("已创建任务 "+j.task.id);ev.target.reset();ev.target.classList.remove("on");load()}
+  else toast("失败："+j.error);
+}
+async function runTask(id){
+  toast("执行中…"); const j=await api("/api/tasks/"+id+"/run",{method:"POST",body:"{}"});
+  toast((j.ok?"成功：":"失败：")+(j.result||j.error||"").slice(0,60)); load();
+}
+async function pauseTask(id,status){
+  const j=await api("/api/tasks/"+id,{method:"PATCH",body:JSON.stringify({status})});
+  toast(j.ok?"状态已改为 "+status:("失败:"+j.error)); load();
+}
+async function delTask(id){
+  if(!confirm("确认删除任务 "+id+"？"))return;
+  const j=await api("/api/tasks/"+id,{method:"DELETE"}); toast(j.ok?"已删除":"失败"); load();
+}
+
+load(); setInterval(load,15000);
+</script>
+</body>
+</html>
