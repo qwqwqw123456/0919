@@ -45,7 +45,9 @@ class App:
     def __init__(self, db_path: str, interval: int = 20):
         self.store = Store(db_path)
         self.registry = Registry(db_path)
-        self.runtime = Runtime(self.store, self.registry, interval=interval)
+        # shell 动作默认在工程根目录执行，任务里可用相对路径，搬目录不会断
+        self.runtime = Runtime(self.store, self.registry, interval=interval,
+                               cwd=str(WEB_DIR.parent))
         self.started_at = int(time.time())
         self.seeded = self.registry.seed_defaults()
 
